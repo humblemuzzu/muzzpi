@@ -112,7 +112,7 @@ export const PATCHES = [
 		test: "cd pi-setup/extensions/tools && bun test core-patches.test.ts",
 		package: "@earendil-works/pi-coding-agent",
 		file: "dist/modes/interactive/interactive-mode.js",
-		stock: "adc2c4563d40aaead264f68e1a197ea53ea72e950d23362630ed75ceb6df3521",
+		stock: "7e5b0d760ee281e0b6c263a7460c716ab2806c5b1f576a21d2aea0780e03f388",
 		edits: [
 			[
 				"component.updateResult({ ...event.result, isError: event.isError, durationMs: event.durationMs });",

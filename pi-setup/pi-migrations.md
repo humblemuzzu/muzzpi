@@ -12,6 +12,44 @@ file would have silently reverted an upstream feature or fix.
 
 ---
 
+## 1.7.0 (2026-11-29) — from 1.6.1, one core patch and one speed sha re-derived
+
+**Patch drift (registry tarballs, stock 1.6.1 vs 1.7.0):** six core patch files identical. `session-selector.js`
+changed only in three hint strings (`Tab` → `keyText("tui.input.tab")`, rename names `tui.input.submit`);
+`git merge-file` gave 0 conflicts and our hunks byte-identical. pi-tui `utils.js` and `markdown.js` unchanged
+(width patch as is; patched `utils.js` byte-identical to 1.6.1's). Speed patches: `interactive-mode.js` changed
+elsewhere (OSC 7577 reporter, telemetry removal); the `tool-row-result` anchor is still unique, new sha only.
+
+**Checked, nothing to do:** the Claude request is byte-identical to 1.6.1 (system, 38 tools, betas, 1h ttl): the
+telemetry removal makes `PI_ATTRIBUTION` unconditional, but we never set `enableInstallTelemetry`, so it was on
+already. pi-ai's `openai-completions` reasoning replay moved to `openai-completions-reasoning.js`:
+`convertMessages` output for DeepSeek (`reasoning_content`, empty and missing thinking, `reasoning_details`) is
+byte-identical. OSC 7577 program resume needs `OSC7577_TOKEN`, which neither Ghostty, herdr nor Herdr.app sets
+(no string in their binaries); OSC 7501 reporter byte-identical. `--agent-dir` strips only that exact flag; every
+flag `pi-spawn.ts` passes parses as before and `modes/rpc/` is byte-identical. pi-tui's editor moved autocomplete
+confirm into `confirmAutocomplete()`; our `LabeledEditor` only wraps `super.handleInput`, and Alt+Enter over the
+menu now applies the suggestion (checked in tmux). `models.json` errors are now warnings in print/RPC modes: ours
+is valid (no warning on start). Catalog: every model we name is present, Claude and DeepSeek entries identical;
+`openrouter/z-ai/glm-5.3-flash` cost 0.12/0.38 → 0.15/0.50 and window 1,048,576 → 1,048,575, so its 78,575
+reserve now compacts at exactly 970k. `opencode-scope.json` (24 ids) all present and unchanged. Bundle recipe and
+esbuild unchanged. Type check (tsc 5.9, 9 extensions): the same 248 errors on both, 0 new. Startup unchanged:
+252 ms parent / 201 ms sub-agent on both versions (alternated, median of 15).
+
+**A staged TUI run shares `~/.pi/agent`:** a staged pi that shows the changelog writes `lastChangelogVersion`
+into the live `settings.json` and re-serializes it; put the repo copy back after staging.
+
+**Stale e2e tests:** `e2e.test.ts` (registration, finder, delegate, oracle, review_code) and `github.test.ts`
+(librarian) fail identically on 1.6.1: they read the background launch line, not the agent result, and expect
+lowercase `write` while the model lists Claude Code names. The six agents were checked directly instead.
+
+**Verified:** staged in `/tmp` first (verify 27/27, tests 3,084 / 0 fail on both versions, Claude payload diff,
+canary 4/4, tool turns on Opus, DeepSeek Flash and Pro, River and GLM, all six agent tools to `status: done`,
+searchd vs rg, `MD_STREAM_SESSIONS=200`, TUI: `/resume` pin and search, `/model` opencode scope, `--session`),
+then `update-pi.sh 1.7.0` (verify 27/27, smoke, canary 4/4), `install.sh pi` (verify 27/27, searchd selftest
+1296 / 0 differed), tests 3,084 / 0 fail, payload vs 1.6.1 only the session id, live finder + write + edit.
+1.6.1's 38 bundle chunks restored with `cp -Rn` for the session that ran the update.
+Backup: `~/pi-update-backup-1.6.1-20261129-004412`.
+
 ## Upstream sync (2026-11-26) — on 1.6.1, no pi update
 
 - MCP: chrome-devtools-mcp 1.12.0 → 1.14.0. 1.14 sends `server_start` straight from the server process
