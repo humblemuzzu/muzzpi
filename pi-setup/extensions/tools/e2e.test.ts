@@ -1,71 +1,34 @@
 /**
- * e2e tests for dedicated sub-agent tools (finder, oracle, delegate, review_code).
+ * e2e tests for the sub-agent tools: one `pi --mode json -p --no-session` per test, real models (~$2.30 a run, mostly the default parent).
+ * An agent tool returns a background launch at once; its answer arrives later as an agent-result message,
+ * which a `-p` run waits for. Each test checks the launch, the finished run and its answer.
  *
- * spawns `pi --mode json -p --no-session` for each test and parses
- * the NDJSON event stream. validates registration, sub-agent spawn,
- * result collection, model routing, and TUI rendering.
- *
- * these tests call real AI models.
- * estimated cost: ~$0.10 per full run.
- *
- * usage:
- *   PI_E2E=1 bun test user/pi/extensions/tools/e2e.test.ts
- *
- * set PI_E2E_CWD to override the working directory for pi spawns
- * (defaults to this repo's root).
+ *   PI_E2E=1 bun test pi-setup/extensions/tools/e2e.test.ts      (PI_E2E_CWD overrides where pi runs)
  */
 
-import { spawn as nodeSpawn } from "node:child_process";
-import { resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-import { unlinkSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect, afterAll } from "bun:test";
 import { parseReviewMarkdown } from "./code-review";
-
-// --- constants ---
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const CWD = process.env.PI_E2E_CWD ?? resolve(__dirname, "../../../..");
-const ENABLED = process.env.PI_E2E === "1";
+import { AGENT_RESULT_TYPE } from "./lib/agent-channel";
+import {
+	E2E_CWD as CWD,
+	E2E_ENABLED as ENABLED,
+	finishedAgentRun,
+	getToolCalls,
+	getToolResults,
+	payloadToolNames,
+	runPi,
+	type PiEvent,
+} from "./lib/e2e-pi";
 
 let tmuxAvailable = false;
 try {
 	const r = Bun.spawnSync(["tmux", "list-sessions"]);
 	tmuxAvailable = r.exitCode === 0;
 } catch {}
-
-// --- types ---
-
-interface PiEvent {
-	type: string;
-	[key: string]: any;
-}
-
-interface PiResult {
-	events: PiEvent[];
-	exitCode: number;
-	stderr: string;
-}
-
-interface ToolCall {
-	id: string;
-	name: string;
-	args: Record<string, any>;
-}
-
-interface ToolResult {
-	toolName: string;
-	exitCode: number;
-	model?: string;
-	content: string;
-	isError: boolean;
-	usage?: {
-		turns: number;
-		cost: number;
-		input: number;
-		output: number;
-	};
-}
 
 interface CostEntry {
 	test: string;
@@ -75,116 +38,16 @@ interface CostEntry {
 	durationMs: number;
 }
 
-// --- pi runner ---
-
-function runPi(prompt: string, opts?: { timeout?: number }): Promise<PiResult> {
-	const timeout = opts?.timeout ?? 120_000;
-
-	return new Promise((resolve, reject) => {
-		const events: PiEvent[] = [];
-		let stderr = "";
-		let buffer = "";
-
-		const proc = nodeSpawn("pi", ["--mode", "json", "-p", "--no-session", prompt], {
-			cwd: CWD,
-			shell: false,
-			stdio: ["ignore", "pipe", "pipe"],
-		});
-
-		const timer = setTimeout(() => {
-			proc.kill("SIGTERM");
-			setTimeout(() => { if (!proc.killed) proc.kill("SIGKILL"); }, 5000);
-			reject(new Error(`pi timed out after ${timeout}ms`));
-		}, timeout);
-
-		proc.stdout!.on("data", (data: Buffer) => {
-			buffer += data.toString();
-			const lines = buffer.split("\n");
-			buffer = lines.pop() || "";
-			for (const line of lines) {
-				if (!line.trim()) continue;
-				try { events.push(JSON.parse(line)); } catch {}
-			}
-		});
-
-		proc.stderr!.on("data", (data: Buffer) => {
-			stderr += data.toString();
-		});
-
-		proc.on("close", (code) => {
-			clearTimeout(timer);
-			if (buffer.trim()) {
-				try { events.push(JSON.parse(buffer)); } catch {}
-			}
-			resolve({ events, exitCode: code ?? 1, stderr });
-		});
-
-		proc.on("error", (err) => {
-			clearTimeout(timer);
-			reject(err);
-		});
-	});
-}
-
-// --- event extractors ---
-
-function getToolCalls(events: PiEvent[]): ToolCall[] {
-	const calls: ToolCall[] = [];
-	for (const e of events) {
-		if (e.type === "message_end" && e.message?.role === "assistant") {
-			for (const part of e.message.content ?? []) {
-				if (part.type === "toolCall") {
-					calls.push({ id: part.id, name: part.name, args: part.arguments ?? {} });
-				}
-			}
-		}
-	}
-	return calls;
-}
-
-function getToolResults(events: PiEvent[]): ToolResult[] {
-	const results: ToolResult[] = [];
-	for (const e of events) {
-		if (e.type === "tool_execution_end") {
-			const r = e.result ?? {};
-			const det = r.details ?? {};
-			const text = (r.content ?? []).find((c: any) => c.type === "text")?.text ?? "";
-			results.push({
-				toolName: e.toolName,
-				exitCode: det.exitCode ?? -1,
-				model: det.model,
-				content: text,
-				isError: r.isError === true,
-				usage: det.usage,
-			});
-		}
-	}
-	return results;
-}
-
-function getFinalText(events: PiEvent[]): string {
-	for (let i = events.length - 1; i >= 0; i--) {
-		if (events[i].type === "agent_end") {
-			const messages = events[i].messages ?? [];
-			for (let j = messages.length - 1; j >= 0; j--) {
-				if (messages[j].role === "assistant") {
-					for (const part of messages[j].content ?? []) {
-						if (part.type === "text") return part.text;
-					}
-				}
-			}
-		}
-	}
-	return "";
-}
-
-/** extract costs from pi events. parent = outer model, subAgent = spawned tool. */
+/** parent = the outer model's replies; subAgent = blocking tool results plus every background run reported. */
 function getCosts(events: PiEvent[]): { parent: number; subAgent: number } {
 	let parent = 0;
 	let subAgent = 0;
 	for (const e of events) {
 		if (e.type === "message_end" && e.message?.role === "assistant") {
 			parent += e.message.usage?.cost?.total ?? 0;
+		}
+		if (e.type === "message_end" && e.message?.customType === AGENT_RESULT_TYPE) {
+			for (const run of e.message.details?.runs ?? []) subAgent += run.usage?.cost ?? 0;
 		}
 		if (e.type === "tool_execution_end") {
 			subAgent += e.result?.details?.usage?.cost ?? 0;
@@ -248,7 +111,34 @@ async function waitForIdle(
 	return tmuxCapture(target);
 }
 
+/** a repo whose last commit turns `i <= n` into `i < n`: sumTo(3) returns 3, and its own test says 6. */
+function repoWithOffByOne(): string {
+	const repo = mkdtempSync(join(tmpdir(), "pi-e2e-review-"));
+	const git = (...args: string[]) => execFileSync("git", ["-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "pipe" });
+	const sum = (cmp: string) =>
+		`/** 1 + 2 + … + n */\nexport function sumTo(n) {\n\tlet total = 0;\n\tfor (let i = 1; i ${cmp} n; i++) total += i;\n\treturn total;\n}\n`;
+	git("init", "-q");
+	git("config", "user.email", "e2e@example.com");
+	git("config", "user.name", "e2e");
+	writeFileSync(join(repo, "sum.js"), sum("<="));
+	writeFileSync(
+		join(repo, "sum.test.js"),
+		`import assert from "node:assert/strict";\nimport { sumTo } from "./sum.js";\n\nassert.equal(sumTo(3), 6);\n`,
+	);
+	writeFileSync(join(repo, "package.json"), `{ "type": "module" }\n`);
+	git("add", ".");
+	git("commit", "-qm", "add sumTo");
+	writeFileSync(join(repo, "sum.js"), sum("<"));
+	git("commit", "-qam", "sumTo: tidy the loop bound");
+	return repo;
+}
+
 // --- tests ---
+
+it.skipIf(Boolean(process.env.PI_E2E_CWD))("pi runs in this repo's root by default", () => {
+	expect(existsSync(join(CWD, "pi-setup", "extensions", "tools", "e2e.test.ts"))).toBe(true);
+	expect(existsSync(join(CWD, "AGENTS.md"))).toBe(true);
+});
 
 describe.skipIf(!ENABLED)("sub-agent tools e2e", () => {
 	const costs: CostEntry[] = [];
@@ -287,24 +177,28 @@ describe.skipIf(!ENABLED)("sub-agent tools e2e", () => {
 		console.log(sep);
 	});
 
-	it("registration: finder, oracle, delegate, review_code visible to model", async () => {
+	it("registration: the agent tools, edit and write are in the request the model receives", async () => {
 		const t0 = Date.now();
-		const { events, exitCode } = await runPi(
-			"List every tool you have available. Just the names, one per line.",
-		);
-		expect(exitCode).toBe(0);
-		const text = getFinalText(events);
-		expect(text).toContain("finder");
-		expect(text).toContain("oracle");
-		expect(text).toContain("delegate");
-		expect(text).toContain("edit");
-		expect(text).toContain("write");
-		expect(text).toContain("read_web_page");
-		expect(text).toContain("web_search");
-		expect(text).toContain("review_code");
+		const dir = mkdtempSync(join(tmpdir(), "pi-e2e-payload-"));
+		const log = join(dir, "payload.log");
+		try {
+			// the request itself, not the model's own list: pi's built-ins go out under Claude Code's names (Edit, Write).
+			const { events, exitCode } = await runPi("Reply with exactly OK.", {
+				args: ["--model", "anthropic/claude-haiku-5-5"],
+				env: { PI_ANTHROPIC_PAYLOAD_LOG: log },
+			});
+			expect(exitCode).toBe(0);
+			expect(existsSync(log)).toBe(true);
+			const [first] = payloadToolNames(log);
+			const sent = new Set((first ?? []).map((name) => name.toLowerCase()));
+			const wanted = ["finder", "oracle", "delegate", "chad", "librarian", "review_code", "read_web_page", "web_search", "edit", "write"];
+			expect(wanted.filter((name) => !sent.has(name))).toEqual([]);
 
-		const c = getCosts(events);
-		costs.push({ test: "registration", parent: c.parent, subAgent: c.subAgent, total: c.parent + c.subAgent, durationMs: Date.now() - t0 });
+			const c = getCosts(events);
+			costs.push({ test: "registration", parent: c.parent, subAgent: c.subAgent, total: c.parent + c.subAgent, durationMs: Date.now() - t0 });
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	}, 60_000);
 
 	it("finder: sub-agent searches codebase", async () => {
@@ -314,60 +208,39 @@ describe.skipIf(!ENABLED)("sub-agent tools e2e", () => {
 		);
 		expect(exitCode).toBe(0);
 
-		const calls = getToolCalls(events);
-		const finderCalls = calls.filter(c => c.name === "finder");
+		const finderCalls = getToolCalls(events).filter(c => c.name === "finder");
 		expect(finderCalls.length).toBeGreaterThanOrEqual(1);
 		expect(finderCalls[0].args.query).toBeTruthy();
 
-		const results = getToolResults(events);
-		const finderResults = results.filter(r => r.toolName === "finder");
-		expect(finderResults.length).toBeGreaterThanOrEqual(1);
-
-		const result = finderResults[0];
-		expect(result.exitCode).toBe(0);
-		expect(result.isError).toBe(false);
-		expect(result.model).toContain("claude");
-		expect(result.content).toContain("bash");
-		expect(result.usage?.turns).toBeGreaterThanOrEqual(1);
+		// createBashTool is defined in pi-setup/extensions/tools/bash.ts
+		const { answer } = finishedAgentRun(events, "finder");
+		expect(answer).toContain("bash.ts");
 
 		const c = getCosts(events);
 		costs.push({ test: "finder", parent: c.parent, subAgent: c.subAgent, total: c.parent + c.subAgent, durationMs: Date.now() - t0 });
-	}, 120_000);
+	}, 180_000);
 
 	it("delegate: sub-agent creates file on disk", async () => {
 		const t0 = Date.now();
-		const testFile = "/tmp/pi-e2e-task-test.txt";
+		const dir = mkdtempSync(join(tmpdir(), "pi-e2e-delegate-"));
+		const testFile = join(dir, "out.txt");
 		const testContent = "e2e test from delegate sub-agent";
+		try {
+			const { events, exitCode } = await runPi(
+				`Use the delegate tool to create a file at ${testFile} with the content "${testContent}". Use description "e2e write test".`,
+			);
+			expect(exitCode).toBe(0);
 
-		// clean up prior runs
-		try { unlinkSync(testFile); } catch {}
+			const { run } = finishedAgentRun(events, "delegate");
+			expect(readFileSync(testFile, "utf8").trim()).toBe(testContent);
+			expect(run.files.filter(existsSync).map((f) => realpathSync(f))).toContain(realpathSync(testFile));
 
-		const { events, exitCode } = await runPi(
-			`Use the delegate tool to create a file at ${testFile} with the content "${testContent}". Use description "e2e write test".`,
-		);
-		expect(exitCode).toBe(0);
-
-		const calls = getToolCalls(events);
-		const taskCalls = calls.filter(c => c.name === "delegate");
-		expect(taskCalls.length).toBeGreaterThanOrEqual(1);
-
-		const results = getToolResults(events);
-		const taskResults = results.filter(r => r.toolName === "delegate");
-		expect(taskResults.length).toBeGreaterThanOrEqual(1);
-		expect(taskResults[0].exitCode).toBe(0);
-		expect(taskResults[0].isError).toBe(false);
-
-		// verify actual file on disk
-		expect(existsSync(testFile)).toBe(true);
-		const content = await Bun.file(testFile).text();
-		expect(content.trim()).toBe(testContent);
-
-		// cleanup
-		try { unlinkSync(testFile); } catch {}
-
-		const c = getCosts(events);
-		costs.push({ test: "delegate", parent: c.parent, subAgent: c.subAgent, total: c.parent + c.subAgent, durationMs: Date.now() - t0 });
-	}, 180_000);
+			const c = getCosts(events);
+			costs.push({ test: "delegate", parent: c.parent, subAgent: c.subAgent, total: c.parent + c.subAgent, durationMs: Date.now() - t0 });
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 240_000);
 
 	it("oracle: sub-agent provides advice", async () => {
 		const t0 = Date.now();
@@ -376,24 +249,12 @@ describe.skipIf(!ENABLED)("sub-agent tools e2e", () => {
 		);
 		expect(exitCode).toBe(0);
 
-		const calls = getToolCalls(events);
-		const oracleCalls = calls.filter(c => c.name === "oracle");
-		expect(oracleCalls.length).toBeGreaterThanOrEqual(1);
-
-		const results = getToolResults(events);
-		const oracleResults = results.filter(r => r.toolName === "oracle");
-		expect(oracleResults.length).toBeGreaterThanOrEqual(1);
-
-		const result = oracleResults[0];
-		expect(result.exitCode).toBe(0);
-		expect(result.isError).toBe(false);
-		expect(result.model).toContain("claude");
-		expect(result.content.length).toBeGreaterThan(100);
-		expect(result.usage?.turns).toBeGreaterThanOrEqual(1);
+		const { answer } = finishedAgentRun(events, "oracle");
+		expect(answer.length).toBeGreaterThan(100);
 
 		const c = getCosts(events);
 		costs.push({ test: "oracle", parent: c.parent, subAgent: c.subAgent, total: c.parent + c.subAgent, durationMs: Date.now() - t0 });
-	}, 180_000);
+	}, 240_000);
 
 	it("read_web_page: fetches a URL and returns content", async () => {
 		const t0 = Date.now();
@@ -445,35 +306,34 @@ describe.skipIf(!ENABLED)("sub-agent tools e2e", () => {
 		costs.push({ test: "web_search", parent: c.parent, subAgent: c.subAgent, total: c.parent + c.subAgent, durationMs: Date.now() - t0 });
 	}, 60_000);
 
-	it("review_code: sub-agent reviews a diff and produces a Markdown report", async () => {
+	it("review_code: sub-agent finds a planted off-by-one and reports it as a Markdown finding", async () => {
 		const t0 = Date.now();
-		const { events, exitCode } = await runPi(
-			'Use the review_code tool with diff_description "the last commit on the current branch (git diff HEAD~1)". Just call the tool, nothing else.',
-		);
-		expect(exitCode).toBe(0);
+		const repo = repoWithOffByOne();
+		try {
+			const { events, exitCode } = await runPi(
+				'Use the review_code tool with diff_description "the last commit (git diff HEAD~1 HEAD)". Just call the tool, nothing else.',
+				{ cwd: repo, timeout: 300_000 },
+			);
+			expect(exitCode).toBe(0);
 
-		const calls = getToolCalls(events);
-		const crCalls = calls.filter(c => c.name === "review_code");
-		expect(crCalls.length).toBeGreaterThanOrEqual(1);
-		expect(crCalls[0].args.diff_description).toBeTruthy();
+			const crCalls = getToolCalls(events).filter(c => c.name === "review_code");
+			expect(crCalls.length).toBeGreaterThanOrEqual(1);
+			expect(crCalls[0].args.diff_description).toBeTruthy();
 
-		const results = getToolResults(events);
-		const crResults = results.filter(r => r.toolName === "review_code");
-		expect(crResults.length).toBeGreaterThanOrEqual(1);
+			const { answer } = finishedAgentRun(events, "review_code");
+			expect(answer).toContain("# Code review");
+			const findings = parseReviewMarkdown(answer);
+			expect(findings.every((f) => f.severity !== "")).toBe(true);
+			// the loop bound is line 4 of sum.js
+			const loop = findings.filter((f) => f.filename.endsWith("sum.js") && f.startLine <= 4 && Math.max(f.startLine, f.endLine) >= 4);
+			expect(loop.length).toBeGreaterThanOrEqual(1);
 
-		const result = crResults[0];
-		expect(result.exitCode).toBe(0);
-		expect(result.isError).toBe(false);
-		expect(result.model).toContain("claude");
-		expect(result.content).toContain("# Code review");
-		const comments = parseReviewMarkdown(result.content);
-		expect(comments.length).toBeGreaterThan(0);
-		expect(comments.every((c) => c.severity !== "")).toBe(true);
-		expect(result.usage?.turns).toBeGreaterThanOrEqual(1);
-
-		const c = getCosts(events);
-		costs.push({ test: "review_code", parent: c.parent, subAgent: c.subAgent, total: c.parent + c.subAgent, durationMs: Date.now() - t0 });
-	}, 180_000);
+			const c = getCosts(events);
+			costs.push({ test: "review_code", parent: c.parent, subAgent: c.subAgent, total: c.parent + c.subAgent, durationMs: Date.now() - t0 });
+		} finally {
+			rmSync(repo, { recursive: true, force: true });
+		}
+	}, 320_000);
 
 	describe.skipIf(!tmuxAvailable)("TUI rendering", () => {
 		const windowName = `pi-e2e-tui-${Date.now()}`;

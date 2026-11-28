@@ -20,10 +20,8 @@
  *   PI_E2E=1 bun test user/pi/extensions/tools/github.test.ts # all
  */
 
-import { spawn as nodeSpawn } from "node:child_process";
-import { resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "bun:test";
+import { E2E_ENABLED as ENABLED, finishedAgentRun, getToolCalls, getToolResults, runPi } from "./lib/e2e-pi";
 import {
 	parseRepoUrl,
 	repoSlug,
@@ -86,10 +84,6 @@ describe("searchPathQualifier", () => {
 	});
 });
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const CWD = process.env.PI_E2E_CWD ?? resolve(__dirname, "../../../..");
-const ENABLED = process.env.PI_E2E === "1";
-
 // --- matchGlob ---
 // regression coverage for the glob_github matcher. it previously built its regex
 // with chained .replace() calls that corrupted each other: "**/" became "(.+/)?"
@@ -138,68 +132,6 @@ describe("matchGlob", () => {
 		expect(matchGlob("src/a/b/c.ts", "src/**")).toBe(true);
 	});
 });
-
-// --- shared pi runner (same as e2e.test.ts) ---
-
-interface PiEvent { type: string; [key: string]: any; }
-interface PiResult { events: PiEvent[]; exitCode: number; stderr: string; }
-
-function runPi(prompt: string, opts?: { timeout?: number }): Promise<PiResult> {
-	const timeout = opts?.timeout ?? 120_000;
-	return new Promise((resolve, reject) => {
-		const events: PiEvent[] = [];
-		let stderr = "";
-		let buffer = "";
-		const proc = nodeSpawn("pi", ["--mode", "json", "-p", "--no-session", prompt], {
-			cwd: CWD, shell: false, stdio: ["ignore", "pipe", "pipe"],
-		});
-		const timer = setTimeout(() => {
-			proc.kill("SIGTERM");
-			setTimeout(() => { if (!proc.killed) proc.kill("SIGKILL"); }, 5000);
-			reject(new Error(`pi timed out after ${timeout}ms`));
-		}, timeout);
-		proc.stdout!.on("data", (data: Buffer) => {
-			buffer += data.toString();
-			const lines = buffer.split("\n");
-			buffer = lines.pop() || "";
-			for (const line of lines) {
-				if (!line.trim()) continue;
-				try { events.push(JSON.parse(line)); } catch {}
-			}
-		});
-		proc.stderr!.on("data", (data: Buffer) => { stderr += data.toString(); });
-		proc.on("close", (code) => {
-			clearTimeout(timer);
-			if (buffer.trim()) { try { events.push(JSON.parse(buffer)); } catch {} }
-			resolve({ events, exitCode: code ?? 1, stderr });
-		});
-		proc.on("error", (err) => { clearTimeout(timer); reject(err); });
-	});
-}
-
-function getToolCalls(events: PiEvent[]) {
-	const calls: { name: string; args: any }[] = [];
-	for (const e of events) {
-		if (e.type === "message_end" && e.message?.role === "assistant") {
-			for (const part of e.message.content ?? []) {
-				if (part.type === "toolCall") calls.push({ name: part.name, args: part.arguments ?? {} });
-			}
-		}
-	}
-	return calls;
-}
-
-function getToolResults(events: PiEvent[]) {
-	const results: { toolName: string; content: string; isError: boolean }[] = [];
-	for (const e of events) {
-		if (e.type === "tool_execution_end") {
-			const r = e.result ?? {};
-			const text = (r.content ?? []).find((c: any) => c.type === "text")?.text ?? "";
-			results.push({ toolName: e.toolName, content: text, isError: r.isError === true });
-		}
-	}
-	return results;
-}
 
 // ============================================================
 // layer 1: unit tests for lib/github.ts — no pi deps, no cost
@@ -588,16 +520,11 @@ describe.skipIf(!ENABLED)("librarian e2e", () => {
 		const librarianCalls = calls.filter(c => c.name === "librarian");
 		expect(librarianCalls.length).toBeGreaterThanOrEqual(1);
 
-		const results = getToolResults(events);
-		const librarianResults = results.filter(r => r.toolName === "librarian");
-		expect(librarianResults.length).toBeGreaterThanOrEqual(1);
-
-		const result = librarianResults[0];
-		expect(result.isError).toBe(false);
 		// the librarian should have read flake.nix and found inputs
-		expect(result.content.toLowerCase()).toContain("nixpkgs");
-		expect(result.content.length).toBeGreaterThan(100);
-	}, 180_000);
+		const { answer } = finishedAgentRun(events, "librarian");
+		expect(answer.toLowerCase()).toContain("nixpkgs");
+		expect(answer.length).toBeGreaterThan(100);
+	}, 240_000);
 });
 
 // ---------------------------------------------------------------------------
