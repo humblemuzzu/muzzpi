@@ -26,8 +26,7 @@ import {
 
 let tmuxAvailable = false;
 try {
-	const r = Bun.spawnSync(["tmux", "list-sessions"]);
-	tmuxAvailable = r.exitCode === 0;
+	tmuxAvailable = Bun.spawnSync(["tmux", "-V"]).exitCode === 0;
 } catch {}
 
 interface CostEntry {
@@ -58,8 +57,9 @@ function getCosts(events: PiEvent[]): { parent: number; subAgent: number } {
 
 // --- tmux helpers ---
 
-function tmuxSpawn(name: string, cmd: string) {
-	Bun.spawnSync(["tmux", "new-window", "-d", "-n", name, cmd]);
+/** a detached session of its own, so the test never adds a window to a session you are using. */
+function tmuxSpawn(name: string, cwd: string, cmd: string) {
+	Bun.spawnSync(["tmux", "new-session", "-d", "-s", name, "-x", "200", "-y", "60", "-c", cwd, cmd]);
 }
 
 function tmuxSend(target: string, text: string) {
@@ -73,7 +73,7 @@ function tmuxCapture(target: string): string {
 }
 
 function tmuxKill(target: string) {
-	Bun.spawnSync(["tmux", "kill-window", "-t", target]);
+	Bun.spawnSync(["tmux", "kill-session", "-t", target]);
 }
 
 async function waitForPane(
@@ -336,52 +336,32 @@ describe.skipIf(!ENABLED)("sub-agent tools e2e", () => {
 	}, 320_000);
 
 	describe.skipIf(!tmuxAvailable)("TUI rendering", () => {
-		const windowName = `pi-e2e-tui-${Date.now()}`;
+		const sessionName = `pi-e2e-tui-${Date.now()}`;
 
-		afterAll(async () => {
-			try {
-				Bun.spawnSync(["tmux", "send-keys", "-t", windowName, "C-c", "C-c"]);
-				await Bun.sleep(1000);
-			} catch {}
-			try { tmuxKill(windowName); } catch {}
+		afterAll(() => {
+			try { tmuxKill(sessionName); } catch {}
 		});
 
-		it("finder: tree renders with icons, connectors, and usage stats", async () => {
+		it("finder: a one-line launch, then a finished card with the answer, and the parent answers from it", async () => {
 			const t0 = Date.now();
-			tmuxSpawn(windowName, `cd ${CWD} && pi --no-session`);
-			await Bun.sleep(4000);
+			tmuxSpawn(sessionName, CWD, "pi --no-session");
+			await waitForPane(sessionName, /╭─/, 30_000, 500);
 
-			tmuxSend(windowName, "use the finder tool to search for where createGrepTool is defined");
+			tmuxSend(sessionName, "use the finder tool to search for where createGrepTool is defined");
 
-			// wait for finder sub-agent usage stats to appear
-			await waitForPane(windowName, /claude/i, 90_000);
+			const finished = await waitForPane(sessionName, /✓ finder finished/, 150_000, 1000);
+			expect(finished).toMatch(/◐ finder {2}\S/);
+			expect(finished).toMatch(/✓ finder finished {2}\S/);
 
-			// then wait for the parent model to finish responding
-			const capture = await waitForIdle(windowName, 30_000);
+			const capture = await waitForIdle(sessionName, 60_000);
+			// createGrepTool is defined in pi-setup/extensions/tools/grep.ts
+			expect(capture).toContain("grep.ts");
+			expect(capture).not.toMatch(/✕ finder failed|Rendered line \d+ exceeds terminal width/);
 
-			// tree connectors
-			expect(capture).toContain("├──");
-			expect(capture).toContain("╰──");
-
-			// success icon (on any completed tool call)
-			expect(capture).toContain("✓");
-
-			// finder label in output
-			expect(capture).toMatch(/finder/);
-
-			// summary section
-			expect(capture).toContain("Summary:");
-
-			// usage stats: "N turn(s)" and model name
-			expect(capture).toMatch(/\d+ turns?\b/i);
-			expect(capture).toMatch(/claude/i);
-
-			// TUI test runs interactive (no JSON events) — extract total from status bar
-			const costMatch = capture.match(/\$ ?\$(\d+\.\d+)/)?.[1]
-				?? capture.match(/·\s*\$(\d+\.\d+)\s*·/)?.[1]
-				?? capture.match(/\$(\d+\.\d+)/)?.[1];
-			const tuiCost = costMatch ? parseFloat(costMatch) : 0;
-			costs.push({ test: "TUI (finder)", parent: tuiCost, subAgent: 0, total: tuiCost, durationMs: Date.now() - t0 });
-		}, 150_000);
+			// no JSON events here: the editor's top border holds the parent's cost, the card's facts the finder's
+			const parent = Number(capture.match(/╭─ ~?\d+% · \$\d+\.\d+/g)?.at(-1)?.match(/\d+\.\d+$/)?.[0] ?? 0);
+			const subAgent = Number(capture.match(/✓ finder finished[^\n]*?\$(\d+\.\d+)/)?.[1] ?? 0);
+			costs.push({ test: "TUI (finder)", parent, subAgent, total: parent + subAgent, durationMs: Date.now() - t0 });
+		}, 260_000);
 	});
 });
