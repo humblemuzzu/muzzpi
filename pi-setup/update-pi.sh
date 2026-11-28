@@ -15,6 +15,8 @@ PI_DIR="$PREFIX/lib/node_modules/$PKG"
 BASE="$(tr -d '[:space:]' < "$SCRIPT_DIR/pi-core-patches/base-version")"
 
 WORK="$(mktemp -d /tmp/pi-update.XXXXXX)"
+keep_work=0
+trap '[ "$keep_work" -eq 1 ] || rm -rf "$WORK"' EXIT
 # npm takes devEngines from the nearest package.json above cwd; ~/package.json demands bun.
 cd "$WORK"
 
@@ -35,6 +37,7 @@ for entry in "${PI_CORE_PATCHES[@]}"; do
     fi
 done
 if [ "$drift" -ne 0 ]; then
+    keep_work=1
     echo "re-derive pi-core-patches/ onto $WORK/new/package/dist, set base-version to $VERSION, rerun"
     exit 1
 fi
