@@ -26,6 +26,8 @@ function healthyHome(): string {
 
 	writeFileSync(join(agent, "settings.json"), JSON.stringify({ packages: ["npm:pi-some-allowed-pkg@1.0.0"] }));
 	copyFileSync(join(PI_SETUP, "mcp.json"), join(agent, "mcp.json"));
+	copyFileSync(join(PI_SETUP, "model-scopes.json"), join(agent, "model-scopes.json"));
+	copyFileSync(join(PI_SETUP, "models.json"), join(agent, "models.json"));
 	return home;
 }
 
@@ -122,6 +124,17 @@ describe("verify-patches.sh", () => {
 			JSON.stringify({ packages: ["npm:@someone/pi-ask", "npm:pi-ask-better@1.0.0"] }),
 		);
 		expect(verdict(audit(home), "removed packages")).toStartWith("PASS");
+	}, 60_000);
+
+	test("a model picker scope that models.json does not declare fails and is named", () => {
+		const home = healthyHome();
+		const scopesFile = join(home, ".pi", "agent", "model-scopes.json");
+		const scopes = JSON.parse(readFileSync(scopesFile, "utf8"));
+		scopes.silk.push("silkcompute/not-a-model");
+		writeFileSync(scopesFile, JSON.stringify(scopes));
+		const line = verdict(audit(home), "model picker scopes");
+		expect(line).toStartWith("FAIL");
+		expect(line).toContain("silkcompute/not-a-model");
 	}, 60_000);
 
 	test("a removed package that comes back fails, wherever it lands", () => {

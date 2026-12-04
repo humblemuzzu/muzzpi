@@ -79,7 +79,7 @@ for it; a call can pass `model` / `thinking` to override:
 - `librarian` — GitHub repo explorer
 - `review_code` — bug review that verifies each finding, keeps nits and pre-existing bugs apart, re-reviews only what changed, and has quick / standard / deep levels
 - `delegate` — full resumable sub-agent for parallel independent work
-- `read_web_page` — static web page reader; `prompt` / `objective` spawn a Q&A / excerpt child
+- `read_web_page` — reads a page or document through crawlapi (markdown or JSON, X posts, YouTube, PDFs, `links`); `prompt` / `objective` spawn a Q&A / excerpt child
 
 **Other tools:** `commit` (stages exactly the files named, commits only those, optionally pushes), `agents` (list or stop background agents and jobs), `read_session` (one reader
 model, no tools, reads a whole past session with secrets redacted), `search_sessions`, `screenshot`,

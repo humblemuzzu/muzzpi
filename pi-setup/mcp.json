@@ -18,6 +18,12 @@
         "CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY": "1"
       }
     },
+    "crawlapi": {
+      "description": "crawlapi: mcp__crawlapi__site crawls one host breadth-first ({ url, max_pages up to 50, max_depth up to 3, max_credits, include/exclude path globs such as /docs/**, format }) and returns every page in one string, result.structuredContent.content, each page opening with Title: and URL: lines: pick out what you need inside the script; mcp__crawlapi__account shows the credits left. One URL is read_web_page's job",
+      "url": "https://mcp.crawlapi.dev/mcp",
+      "headers": { "Authorization": "Bearer ${CRAWLAPI_API_KEY}" },
+      "toolExposure": { "scrape": "hidden" }
+    },
     "astro": {
       "description": "Astro Mac app: App Store search, keyword suggestions, rankings and app data",
       "url": "http://127.0.0.1:8089/mcp"

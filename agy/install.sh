@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Antigravity CLI (agy): no permission prompts, a status line, telemetry off.
-#   bash agy/install.sh                the settings, the status line, telemetry off
+# Antigravity CLI (agy): no permission prompts, a status line, telemetry off, compaction at 786k, web pages through crawlapi.
+#   bash agy/install.sh                the settings, the status line, telemetry off, compaction at 786k, crawlapi
 #   bash agy/install.sh --with-rules   also the working rules and the /handoff skill
 set -euo pipefail
 
@@ -44,10 +44,12 @@ s.update({
 perm = s.setdefault("permissions", {})
 allow = perm.setdefault("allow", [])
 deny = perm.setdefault("deny", [])
-for rule in ["command(*)", "read_file(*)", f"write_file({home})", "read_url(*)", "execute_url(*)", "mcp(*)"]:
+for rule in ["command(*)", "read_file(*)", f"write_file({home})", "execute_url(*)", "mcp(*)"]:
     if rule not in allow:
         allow.append(rule)
-for rule in ["command(rm -rf /)", "command(rm -rf ~)", "command(git push --force)", "command(git push -f)", f"write_file({home}/.ssh)"]:
+if "read_url(*)" in allow:
+    allow.remove("read_url(*)")
+for rule in ["command(rm -rf /)", "command(rm -rf ~)", "command(git push --force)", "command(git push -f)", f"write_file({home}/.ssh)", "read_url(*)"]:
     if rule not in deny:
         deny.append(rule)
 p.write_text(json.dumps(s, indent=2) + "\n")
@@ -60,6 +62,26 @@ echo "settings     $D/settings.json"
 cp "$HERE/statusline.py" "$D/statusline.py"
 echo "status line  $D/statusline.py"
 
+MCP="$HOME/.gemini/config/mcp_config.json"
+mkdir -p "$HOME/.gemini/config/rules"
+[ -s "$MCP" ] && cp "$MCP" "$MCP.bak-$STAMP"
+python3 - "$MCP" <<'PY'
+import json, os, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+text = p.read_text() if p.exists() else ""
+cfg = json.loads(text) if text.strip() else {}
+cfg.setdefault("mcpServers", {})["crawlapi"] = {
+    "serverUrl": "https://mcp.crawlapi.dev/mcp",
+    "timeoutSeconds": 300,
+    "tools": {name: {"eager": True} for name in ("scrape", "site", "account")},
+}
+p.write_text(json.dumps(cfg, indent=2) + "\n")
+os.chmod(p, 0o600)
+PY
+cp "$HERE/rules/web-reading.md" "$HOME/.gemini/config/rules/web-reading.md"
+echo "crawlapi     $MCP (sign in once: agy → /mcp → crawlapi)"
+echo "web rule     ~/.gemini/config/rules/web-reading.md"
+
 case "${SHELL:-}" in
     */bash) RC="$HOME/.bashrc" ;;
     *) RC="$HOME/.zshrc" ;;
@@ -69,6 +91,32 @@ if ! grep -q ANTIGRAVITY_SENTRY_SAMPLE_RATE "$RC"; then
     printf '\n# Antigravity: no crash reports, no Chrome DevTools usage stats\nexport ANTIGRAVITY_SENTRY_SAMPLE_RATE=0\nexport CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1\n' >> "$RC"
 fi
 echo "telemetry    $RC"
+COMPACT_NOTE="# Antigravity: compact at agy's ceiling, 75% of the window (786k on Gemini), instead of the server default (~500k)"
+if grep -q 'AGY_CLI_AUTO_COMPACT_OVERRIDE=970000' "$RC"; then
+    python3 - "$RC" "$COMPACT_NOTE" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+text = p.read_text()
+text = text.replace("# Antigravity: compact at 970k tokens instead of the server default (~500k)", sys.argv[2])
+p.write_text(text.replace("AGY_CLI_AUTO_COMPACT_OVERRIDE=970000", "AGY_CLI_AUTO_COMPACT_OVERRIDE=75%"))
+PY
+elif ! grep -q AGY_CLI_AUTO_COMPACT_OVERRIDE "$RC"; then
+    printf '\n%s\nexport AGY_CLI_AUTO_COMPACT_OVERRIDE=75%%\n' "$COMPACT_NOTE" >> "$RC"
+fi
+echo "compaction   $RC"
+if ! grep -q 'dangerously-skip-permissions' "$RC"; then
+    cat >> "$RC" <<'SH'
+
+# Antigravity: never ask for permission (subcommands such as `agy usage` take no flags)
+agy() {
+  case "${1:-}" in
+    acp|agent|agents|changelog|conversations|help|install|mcp|mic-serve|models|plugin|plugins|remote-control|update|usage) command agy "$@" ;;
+    *) command agy --dangerously-skip-permissions "$@" ;;
+  esac
+}
+SH
+fi
+echo "no prompts   $RC"
 
 ARGV="$HOME/.antigravity/argv.json"
 if [ -f "$ARGV" ]; then
@@ -96,3 +144,6 @@ echo
 echo "Done. Open a new terminal, then:"
 echo "  agy -p \"/config\"            check the settings"
 echo "  agy → /config → telemetry   turn Enable Telemetry off if it says on"
+echo "  agy → /mcp → crawlapi      sign in once, in the browser; web pages are read through it"
+echo "  agy → /context             should say Auto-compact at 786.4k tokens on Gemini"
+echo "  python3 $HERE/usage-report.py   where your quota went, per day"

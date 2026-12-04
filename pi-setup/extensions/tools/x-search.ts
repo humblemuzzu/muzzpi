@@ -511,7 +511,8 @@ export function createXSearchTool(config: XSearchExtConfig = X_CONFIG_DEFAULTS, 
 			"min_faves:N, filter:replies, -filter:replies, filter:media, url:domain. 'semantic' finds posts by meaning, " +
 			"'users' finds accounts, 'thread' takes a post id or URL and returns it with its parent or some replies. " +
 			"At most 10 results per call. Each result ends with the page's totals (likes, views, reposts), the exact next-page " +
-			"query when the page is full, and the X tool call Grok ran.\n\n" +
+			"query when the page is full, and the X tool call Grok ran. To read one post whose URL you have, with its author's thread, " +
+			"quoted post and public replies, use `read_web_page`: it is faster and needs no Grok.\n\n" +
 			'Example: x_search({ query: "\\"Claude Code\\" lang:en -filter:replies", sort: "latest", limit: 10 })\n' +
 			'Example: x_search({ query: "from:karpathy", from_date: "2026-09-01", to_date: "2026-10-01" })',
 

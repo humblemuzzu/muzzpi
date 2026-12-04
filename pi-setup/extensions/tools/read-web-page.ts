@@ -1,7 +1,7 @@
 /**
- * read_web_page — one crawlapi.dev request per page. crawlapi renders the page,
- * reads documents and returns markdown or structured JSON; this file sends the
- * URL and lays the answer out for the model.
+ * read_web_page — one crawlapi request per page. crawlapi renders the page or
+ * reads the document and returns markdown or structured JSON; this file sends
+ * the URL and lays the answer out for the model.
  * https://docs.crawlapi.dev/api-reference/scrape.md
  */
 
@@ -15,41 +15,59 @@ import { getExtensionConfig } from "./lib/config";
 import { runSubAgent, toolError } from "./lib/run-sub-agent";
 import { renderSubAgentResult } from "./lib/sub-agent-render";
 import type { ToolCostDetails } from "./lib/tool-cost";
-import { clip, parseJson, postJson, ProviderError, retryAfterSec } from "./lib/web/http";
+import { clip, parseJson, postJson, ProviderError, retryAfterSec, type HttpResponse } from "./lib/web/http";
 
 export const CRAWLAPI_ENDPOINT = "https://api.crawlapi.dev/v1/scrape";
 const KEY_ENV = "CRAWLAPI_API_KEY";
+/** crawlapi's longest deadline; the client waits 5 s more, as its docs ask, so the answer is never cut off. */
 const SERVER_TIMEOUT_MS = 60_000;
-const CLIENT_TIMEOUT_MS = 70_000;
+const CLIENT_TIMEOUT_MS = SERVER_TIMEOUT_MS + 5_000;
 const MAX_CHARS = 64_000;
 const SUB_AGENT_MAX_CHARS = 400_000;
-const RETRIES = 2;
+const MAX_ATTEMPTS = 3;
 const MAX_RETRY_WAIT_SEC = 10;
-const RETRIED_CODES = new Set(["RATE_LIMITED", "ENGINE_FAILED", "INTERNAL"]);
+const GATEWAY_STATUSES = new Set([502, 503, 504]);
+const MAX_LINKS = 500;
 const CACHE_TTL_MS = 10 * 60_000;
 const CACHE_PAGES = 16;
-/** what a new account pays: the Starter pack, $10 for 15,000 credits. */
-export const DEFAULT_USD_PER_CREDIT = 10 / 15_000;
+/** what a new account pays: the Starter pack, $10 for 12,000 credits. */
+export const DEFAULT_USD_PER_CREDIT = 10 / 12_000;
 
 const DEFAULT_PROMPT_SYSTEM = `Analyze web page content and answer questions. Be concise, answer from provided content only. No filler.`;
 
 type Format = "markdown" | "json";
 
+interface PageMetadata {
+	title: string;
+	description: string;
+	language: string | null;
+	status: number;
+	final_url: string;
+	truncated?: boolean;
+	login_required?: boolean;
+}
+
 interface CrawlPage {
 	success: true;
 	request_id: string;
-	data: {
-		metadata: { title: string; final_url: string; truncated?: boolean; login_required?: boolean };
-		markdown?: string | null;
-		json?: object | null;
-	};
+	data: { metadata: PageMetadata; links: string[]; markdown?: string; json?: object };
 	usage: { credits: number; remaining: number };
+}
+
+interface CrawlError {
+	code: string;
+	message: string;
+	retryable: boolean;
+	param?: string;
+	required_credits?: number;
+	target_status?: number;
+	vendor?: string;
 }
 
 interface CrawlFailure {
 	success: false;
 	request_id: string;
-	error: { code: string; message: string; retryable: boolean };
+	error: CrawlError;
 }
 
 type CrawlResponse = CrawlPage | CrawlFailure;
@@ -68,6 +86,31 @@ export interface ReadWebPageDetails extends ToolCostDetails {
 	cached: boolean;
 }
 
+/** the next step crawlapi's own message cannot name, because it lives on this machine. */
+const NEXT_STEP: Record<string, string> = {
+	UNSAFE_URL: "only public http(s) URLs can be read: use curl via bash for localhost and private hosts",
+	UNAUTHORIZED: `${KEY_ENV} is wrong or revoked: create a key at https://app.crawlapi.dev/keys, export it in ~/.zshrc, then restart pi`,
+};
+
+/**
+ * TIMEOUT already spent crawlapi's longest deadline, and json NO_CONTENT means
+ * the page has no structured data; asking again repeats both.
+ */
+function worthRetrying(error: CrawlError, format: Format): boolean {
+	if (!error.retryable || error.code === "TIMEOUT") return false;
+	return !(error.code === "NO_CONTENT" && format === "json");
+}
+
+function isGatewayBlip(res: HttpResponse): boolean {
+	if (!GATEWAY_STATUSES.has(res.status)) return false;
+	try {
+		JSON.parse(res.text);
+		return false;
+	} catch {
+		return true;
+	}
+}
+
 async function scrape(
 	endpoint: string,
 	key: string,
@@ -75,31 +118,48 @@ async function scrape(
 	format: Format,
 	signal?: AbortSignal,
 ): Promise<{ body: CrawlResponse; retryAfter?: number }> {
-	for (let attempt = 0; ; attempt++) {
+	for (let attempt = 1; ; attempt++) {
 		const res = await postJson(endpoint, {
 			headers: { Authorization: `Bearer ${key}` },
 			body: { url, format, timeout: SERVER_TIMEOUT_MS },
 			timeoutMs: CLIENT_TIMEOUT_MS,
 			signal,
 		});
+		const backoff = 2 ** (attempt - 1);
+		if (isGatewayBlip(res)) {
+			if (attempt >= MAX_ATTEMPTS) {
+				throw new ProviderError("unavailable", `crawlapi's gateway answered HTTP ${res.status} ${MAX_ATTEMPTS} times; try again in a minute`, res.status);
+			}
+			await sleep(backoff * 1000, undefined, { signal });
+			continue;
+		}
 		const body = parseJson<CrawlResponse>(res, "crawlapi");
 		if (typeof body?.success !== "boolean") {
 			throw new ProviderError("invalid_response", `crawlapi answered HTTP ${res.status} without a success flag`, res.status);
 		}
-		const wait = retryAfterSec(res.headers);
-		if (body.success === true) return { body };
-		const retry = RETRIED_CODES.has(body.error.code) && attempt < RETRIES && (wait ?? 1) <= MAX_RETRY_WAIT_SEC;
-		if (!retry) return { body, retryAfter: wait };
-		await sleep((wait ?? 1) * 1000, undefined, { signal });
+		if (body.success) return { body };
+		const wait = retryAfterSec(res.headers) ?? backoff;
+		if (!worthRetrying(body.error, format) || attempt >= MAX_ATTEMPTS || wait > MAX_RETRY_WAIT_SEC) {
+			return { body, retryAfter: retryAfterSec(res.headers) };
+		}
+		await sleep(wait * 1000, undefined, { signal });
 	}
 }
 
 export function crawlErrorText(failure: CrawlFailure, retryAfter?: number): string {
-	const { code, message, retryable } = failure.error;
+	const { code, message, retryable, param, required_credits, target_status, vendor } = failure.error;
+	const facts = [
+		param && `field ${param}`,
+		target_status !== undefined && `the site answered HTTP ${target_status}`,
+		vendor && `refused by ${vendor}`,
+		required_credits !== undefined && `needs ${required_credits} credit${required_credits === 1 ? "" : "s"}`,
+	].filter(Boolean);
 	const retry = retryable
 		? `retryable${retryAfter !== undefined ? ` after ${retryAfter}s` : " later"}`
 		: "not retryable: the same request gets the same answer";
-	return `crawlapi ${code}: ${message} (${retry}; request ${failure.request_id})`;
+	const next = NEXT_STEP[code];
+	const detail = [...facts, retry, `request ${failure.request_id}`].join("; ");
+	return `crawlapi ${code}: ${message} (${detail})${next ? `\n${next}` : ""}`;
 }
 
 function ageText(ms: number): string {
@@ -118,23 +178,36 @@ export function pageNotes(held: HeldPage): string[] {
 			: `${credits} credit${credits === 1 ? "" : "s"}, ${remaining.toLocaleString("en-US")} left`;
 	const notes = [`crawlapi read ${metadata.final_url} ("${clip(metadata.title, 120)}") · ${spent} · request ${page.request_id}`];
 	if (metadata.login_required) notes.push("sign-in wall: this is the wall's own text, not the page");
-	if (metadata.truncated) notes.push("crawlapi cut the page at its size cap; the rest of the page is not available");
+	if (metadata.truncated) notes.push("crawlapi returned only the start of this page or document (its 2 MiB or 300-page cap); the rest is not available");
 	return notes;
 }
 
+function linkList(links: string[]): string {
+	if (links.length === 0) return "Links on the page: none";
+	const shown = links.slice(0, MAX_LINKS);
+	const more = links.length > shown.length ? `\n… and ${links.length - shown.length} more` : "";
+	return `Links on the page (${links.length}, navigation included):\n${shown.join("\n")}${more}`;
+}
+
 /** the page as a reader gets it: one window of the content, at most `cap` characters, then crawlapi's notes. */
-export function pageResult(held: HeldPage, format: Format, startIndex?: number, maxLength?: number, cap = MAX_CHARS): string {
+export function pageResult(
+	held: HeldPage,
+	format: Format,
+	window: { startIndex?: number; maxLength?: number; links?: boolean } = {},
+	cap = MAX_CHARS,
+): string {
 	const { data } = held.page;
 	const full = format === "json" ? JSON.stringify(data.json ?? {}) : (data.markdown ?? "");
-	const from = Math.min(Math.max(0, Math.floor(startIndex ?? 0)), full.length);
-	const length = Math.min(Math.max(1, Math.floor(maxLength ?? cap)), cap);
+	const from = Math.min(Math.max(0, Math.floor(window.startIndex ?? 0)), full.length);
+	const length = Math.min(Math.max(1, Math.floor(window.maxLength ?? cap)), cap);
 	const to = Math.min(full.length, from + length);
 	const notes = pageNotes(held);
 	if (from > 0 || to < full.length) {
 		const rest = to < full.length ? `; pass start_index: ${to} for more` : "";
 		notes.push(`characters ${from}–${to} of ${full.length}${rest}`);
 	}
-	return `${full.slice(from, to)}\n\n${notes.map((note) => `[${note}]`).join("\n")}`;
+	const links = window.links ? `\n\n${linkList(data.links ?? [])}` : "";
+	return `${full.slice(from, to)}${links}\n\n${notes.map((note) => `[${note}]`).join("\n")}`;
 }
 
 /** successful reads, kept for a few minutes so another window or another question on the same page is free. */
@@ -191,26 +264,31 @@ export function createReadWebPageTool(config: ReadWebPageConfig = {}): ToolDefin
 		name: "read_web_page",
 		label: "Read Web Page",
 		description:
-			"Read the contents of a web page at a given URL.\n\n" +
+			"Read the contents of a web page or document at a given URL.\n\n" +
 			"Returns the page as Markdown with its links inline, or with format \"json\" its structured data: what the page declares " +
-			"itself to be (a product, article, recipe, app, film or book, event, job, FAQ, business, video or X post) and its tables. " +
-			"Use it whenever you need what a web page says: never fetch a page with curl and strip its HTML yourself.\n\n" +
+			"itself to be (a product, article, recipe, app, film or book, event, job, FAQ, business, video or X post), its tables, " +
+			"JSON-LD and embedded page state. Use it whenever you need what a web page says: never fetch a page with curl and strip its HTML yourself.\n\n" +
+			"Pages are rendered, so content built by JavaScript is included. PDFs (text layer, up to 300 pages), Office and OpenDocument files, " +
+			"EPUB, RTF, CSV, JSON and RSS/Atom feeds are read like pages. An X post comes with its thread, quoted post and the public replies; " +
+			"a YouTube video with its channel, dates, views, description, chapters and, when it has captions, the full timed transcript " +
+			"under `## Transcript` (`structured.video.transcript` in json). A long video runs to hundreds of thousands of characters: " +
+			"ask about it with a prompt or objective, or read it window by window.\n\n" +
 			"Optional: an objective or a prompt hands the whole page to a small sub-agent that returns only the relevant verbatim " +
-			"excerpts or an answer, which keeps a long page out of your context.\n\n" +
-			"Pages are rendered, so content built by JavaScript is included; PDFs, Office files, CSV, JSON and feeds are read like pages. " +
+			"excerpts or an answer, which keeps a long page out of your context. `links: true` adds every link on the page, navigation " +
+			"included, which the text leaves out: use it to find a docs site's other pages.\n\n" +
 			"Public http(s) URLs only: no sign-in, no localhost. Use `curl` via Bash for local URLs, HTTP APIs, headers or raw HTML.\n\n" +
 			"Reading the same URL again within 10 minutes (the next window, another question) reuses the copy and costs nothing. " +
 			"A failure returns an error code and whether a retry can help; never retry one that says it is not retryable.",
 
 		parameters: Type.Object({
 			url: Type.String({
-				description: "The URL of the web page to read.",
+				description: "The URL of the web page or document to read.",
 			}),
 			format: Type.Optional(
 				Type.Union([Type.Literal("markdown"), Type.Literal("json")], {
 					description:
-						"markdown (default) for the page's text; json for what the page declares itself to be, its tables, JSON-LD and embedded data. " +
-						"A page with no structured data answers NO_CONTENT for json.",
+						"markdown (default) for the page's text; json for what the page declares itself to be, its tables, JSON-LD and embedded data, " +
+						"or a spreadsheet's, CSV's or feed's rows. A page with no structured data answers NO_CONTENT for json.",
 				}),
 			),
 			objective: Type.Optional(
@@ -225,6 +303,11 @@ export function createReadWebPageTool(config: ReadWebPageConfig = {}): ToolDefin
 					description:
 						"A question to answer about the page content. " +
 						"Spawns an AI sub-agent that reads the page and returns a prose answer.",
+				}),
+			),
+			links: Type.Optional(
+				Type.Boolean({
+					description: `Also list every unique link on the page, navigation included (at most ${MAX_LINKS}).`,
 				}),
 			),
 			start_index: Type.Optional(
@@ -273,13 +356,14 @@ export function createReadWebPageTool(config: ReadWebPageConfig = {}): ToolDefin
 			const cached = held.cachedAgeMs !== undefined;
 			const credits = cached ? 0 : held.page.usage.credits;
 			const details: ReadWebPageDetails = { cost: credits * usdPerCredit, credits, requestId: held.page.request_id, cached };
+			const window = { startIndex: params.start_index, maxLength: params.max_length, links: params.links };
 
 			if (!asksSubAgent) {
-				const text = pageResult(held, format, params.start_index, params.max_length);
+				const text = pageResult(held, format, window);
 				return { content: [{ type: "text" as const, text }], details } as any;
 			}
 
-			const content = pageResult(held, format, params.start_index, params.max_length, SUB_AGENT_MAX_CHARS);
+			const content = pageResult(held, format, window, SUB_AGENT_MAX_CHARS);
 			const ask = params.prompt
 				? `Answer this question: ${params.prompt}` +
 					(params.objective ? `\n\nResearch goal behind it: ${params.objective}` : "")
@@ -314,6 +398,7 @@ export function createReadWebPageTool(config: ReadWebPageConfig = {}): ToolDefin
 			const linkedUrl = url.startsWith("http") ? osc8Link(url, displayUrl) : displayUrl;
 			let label = theme.fg("toolTitle", theme.bold("read_web_page ")) + theme.fg("dim", linkedUrl);
 			if (args.format === "json") label += theme.fg("muted", " json");
+			if (args.links) label += theme.fg("muted", " +links");
 			const promptLabel = args.prompt || args.objective;
 			if (promptLabel) label += theme.fg("muted", ` — ${clip(promptLabel, 40)}`);
 			text.setText(label);

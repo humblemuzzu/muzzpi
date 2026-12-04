@@ -196,10 +196,12 @@ Pick by what you need back:
 - **`web_search`** runs Claude's own web search on your plan first, then
   Context.dev, DeepSeek and Parallel, and says which one answered and why the
   others did not. **`read_web_page`** reads a page through
-  [crawlapi](https://crawlapi.dev) (rendered, as markdown or structured JSON), or
-  asks a question about it and gets the answer from a child agent. We use crawlapi
-  for this tool: sign up at [crawlapi.dev](https://crawlapi.dev) to get an API key
-  for it.
+  [crawlapi](https://crawlapi.dev): rendered pages, PDFs, Office files, feeds, X
+  posts with their replies and YouTube videos, as markdown or structured JSON. It
+  can also ask a question about the page and get the answer from a child agent.
+  crawlapi's hosted MCP server is connected too, for crawling a whole docs site.
+  Sign up at [crawlapi.dev](https://crawlapi.dev) to get an API key; one key
+  covers both.
 - **`x_search`**: X posts, accounts and threads through Grok's own X tools on your
   Grok subscription. Grok picks the posts; their full text and counts load straight
   from FxTwitter, so a search takes ~5 s and no post is retyped by a model.
@@ -407,7 +409,7 @@ missing:
 | `DEEPSEEK_API_KEY` | cheap sub-agents (chad, finder, librarian, read_web_page), `read_session` and session names, which run on your main model without it; `/ysk` needs it |
 | `RIVER_API_KEY` | DeepSeek V4.1 Flash via River, cheaper in DeepSeek's peak hours |
 | `CONTEXT_DEV_API_KEY`, `DEEPSEEK_API_KEY`, `PARALLEL_API_KEY` | `web_search`'s fallbacks, used when the Claude plan has no login; whichever are set, in that order |
-| `CRAWLAPI_API_KEY` ([get one at crawlapi.dev](https://app.crawlapi.dev/keys)) | `read_web_page` |
+| `CRAWLAPI_API_KEY` ([get one at crawlapi.dev](https://app.crawlapi.dev/keys)) | `read_web_page` and the crawlapi MCP server (site crawls) |
 | `grok login` (Grok CLI, SuperGrok or X Premium+) | `x_search` |
 | `gh auth login` | the GitHub tools |
 | `ripgrep`, `trash` | `grep` and `find`, safe deletes |
@@ -429,14 +431,19 @@ state in its agents list. Nothing else installs either; which is which, every
 key and how to turn each off are in [`herdr/`](herdr/README.md).
 
 **agy (optional).** For Google's Antigravity CLI: no permission prompts, a
-status line with quota and context, and telemetry off. `./install.sh agy`; it
-shares nothing with pi. See [`agy/`](agy/README.md).
+status line with quota and context, compaction at 786k instead of ~500k, every
+web page read through crawlapi's MCP server, and telemetry off.
+`./install.sh agy`; it shares nothing with pi. See [`agy/`](agy/README.md).
+
+**OpenCode (optional).** Every public web page read through crawlapi's MCP
+server, with OpenCode's own `webfetch` turned off. `./install.sh opencode`; it
+shares nothing with pi. See [`opencode/`](opencode/README.md).
 
 ## Layout
 
 ```
 muzzpi/
-├── install.sh              ./install.sh pi | ghostty | herdr-ghostty | herdr-app | agy
+├── install.sh              ./install.sh pi | ghostty | herdr-ghostty | herdr-app | agy | opencode
 ├── AGENTS.md               the rules every agent reads first
 ├── pi-setup/
 │   ├── extensions/         19 extensions; tools/ holds the 33 tools
@@ -453,7 +460,8 @@ muzzpi/
 ├── herdr/                  optional, two separate setups:
 │   ├── in-ghostty/         herdr inside Ghostty: ⌘ keys, ⌘O picker, ⌘W close, ⌘I ideas
 │   └── app/                the Herdr Mac app: the same keys, a look, pi's state
-└── agy/                    optional: Antigravity CLI settings, status line, telemetry off
+├── agy/                    optional: Antigravity CLI settings, status line, telemetry off, crawlapi
+└── opencode/               optional: OpenCode reads web pages through crawlapi, webfetch off
 ```
 
 Read next: [`AGENTS.md`](AGENTS.md) for how it fits together and what not to

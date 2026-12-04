@@ -237,7 +237,8 @@ fi
 # come from Homebrew, so they are named once, with one line that installs them.
 [ -n "${DEEPSEEK_API_KEY:-}" ] || warn "DEEPSEEK_API_KEY not set: chad, finder, librarian, read_session, read_web_page and session naming fall back to your main model (agent-models.json picks the agents' models), and /ysk cannot run"
 [ -n "${CONTEXT_DEV_API_KEY:-}${DEEPSEEK_API_KEY:-}${PARALLEL_API_KEY:-}" ] || warn "no web search key set (CONTEXT_DEV_API_KEY, DEEPSEEK_API_KEY or PARALLEL_API_KEY): web_search uses the Claude plan when pi is signed in (/login anthropic), and refuses only when neither is"
-[ -n "${CRAWLAPI_API_KEY:-}" ] || warn "CRAWLAPI_API_KEY not set: read_web_page will refuse until it is (keys at https://app.crawlapi.dev/keys)"
+[ -n "${CRAWLAPI_API_KEY:-}" ] || warn "CRAWLAPI_API_KEY not set: read_web_page and the crawlapi MCP server will refuse until it is (keys at https://app.crawlapi.dev/keys)"
+[ -n "${SILK_API_KEY:-}" ] || warn "SILK_API_KEY not set: the Silk Compute models (the /model silk tab) stay hidden until it is (key at https://platform.silkcompute.com/api-keys)"
 [ -s "$HOME/.grok/auth.json" ] || warn "no Grok CLI login (~/.grok/auth.json): x_search stays off until you run grok login"
 missing=""
 formulas=""
@@ -430,9 +431,15 @@ ok "git helpers installed ($PI_AGENT/git)"
 
 # ── Config files ──
 info "Installing settings, models, sub-agent models, keybindings, permissions..."
-for cfg in settings.json models.json agent-models.json keybindings.json permissions.json opencode-scope.json; do
+for cfg in settings.json models.json agent-models.json keybindings.json permissions.json model-scopes.json; do
     if [ -f "$SCRIPT_DIR/$cfg" ]; then install_file "$SCRIPT_DIR/$cfg" "$PI_AGENT/$cfg"; fi
 done
+# The picker read the single-list file before named scopes existed; the patch
+# still falls back to it, so leaving it would keep two sources for one list.
+if [ -f "$SCRIPT_DIR/model-scopes.json" ] && [ -e "$PI_AGENT/opencode-scope.json" ]; then
+    if command -v trash &>/dev/null; then run trash "$PI_AGENT/opencode-scope.json"; else run rm -f "$PI_AGENT/opencode-scope.json"; fi
+    warn "Removed opencode-scope.json (model scopes moved to model-scopes.json)"
+fi
 ok "Config files installed"
 
 # ── MCP servers (pi's built-in client) ──

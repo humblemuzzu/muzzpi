@@ -2,8 +2,9 @@
 
 A setup for Google's [Antigravity CLI](https://antigravity.google/product/antigravity-cli)
 (`agy`): it stops asking permission for everything, shows your quota and
-context under the prompt, and turns off every piece of telemetry that has a
-switch.
+context under the prompt, lets a conversation fill 786k tokens before it
+compacts, reads every web page through [crawlapi](https://crawlapi.dev), and
+turns off every piece of telemetry that has a switch.
 
 ```
   Neon High · accept-edits                          ctx 12% of 1M · 5h 90% · week 86% · main
@@ -22,7 +23,7 @@ From inside this repo, `./install.sh agy` does the same.
 
 Then, by hand:
 
-1. **Open a new terminal tab**, so the telemetry lines load.
+1. **Open a new terminal tab**, so the telemetry and compaction lines load.
 2. **Check it:** `agy -p "/config"` should list `toolPermission always-proceed`,
    `altScreenMode always` and the rest.
 3. **Account telemetry:** open `agy`, type `/config`, type `telemetry`. If
@@ -30,6 +31,9 @@ Then, by hand:
    account, not a file, so the script cannot change it.
 4. **If the script printed a NOTE about ask rules:** open `/permissions` and
    delete them from the **Ask** tab. An ask rule beats every allow rule.
+5. **Sign in to crawlapi:** open `agy`, type `/mcp`, pick `crawlapi` and sign
+   in once in the browser (a [crawlapi](https://app.crawlapi.dev) account with
+   credits). Until then `agy` cannot read web pages; see below.
 
 The script merges into your existing settings (your model, theme and trusted
 folders stay), backs the old file up as `settings.json.bak-<date>`, and is
@@ -43,15 +47,89 @@ safe to run again.
 | `agentMode` | `accept-edits` | File edits apply without a diff prompt |
 | `artifactReviewPolicy` | `always-proceed` | It does not stop to wait for plan approval |
 | `allowNonWorkspaceAccess` | `true` | It can work on files outside the folder you started in |
-| allow rules | `command(*)`, `read_file(*)`, `write_file(<home>)`, `read_url(*)`, `execute_url(*)`, `mcp(*)` | A backup for the setting above, in case one path skips it |
-| deny rules | `rm -rf /`, `rm -rf ~`, `git push --force`, `git push -f`, writes to `~/.ssh` | Always blocked, no matter what |
+| allow rules | `command(*)`, `read_file(*)`, `write_file(<home>)`, `execute_url(*)`, `mcp(*)` | A backup for the setting above, in case one path skips it |
+| deny rules | `rm -rf /`, `rm -rf ~`, `git push --force`, `git push -f`, writes to `~/.ssh`, `read_url(*)` | Always blocked, no matter what; `read_url(*)` turns off `agy`'s own page reader (below) |
 | `notifications` | `true` | A desktop notification when it finishes or needs you |
 | `altScreenMode` | `always` | Full-screen mode: mouse scroll, click to expand, prompt pinned at the bottom |
 | `queuedMessages` | `send-immediately` | What you type while it works goes in right away (`Alt+M` queues one instead) |
 | `showTips`, `showFeedbackSurvey` | `false` | No tips, no surveys |
-| `statusLine` | `statusline.py` | Model, mode, context used, 5-hour and weekly quota, git branch |
+| `statusLine` | `statusline.py` | Model, mode, context used, 5-hour and weekly quota, git branch; also records quota changes for the usage report |
 
-All of these live in `~/.gemini/antigravity-cli/settings.json`.
+All of these live in `~/.gemini/antigravity-cli/settings.json`. On top of
+them, the script adds an `agy` shell function to `~/.zshrc` (or `~/.bashrc`)
+that starts every session with `--dangerously-skip-permissions`, so the
+prompts that remain (files outside your home, ask rules) are approved too.
+Subcommands such as `agy usage` run unchanged. `command agy` runs it without
+the flag.
+
+None of this turns off Google's safety monitors (see below): they run on
+Google's say, whatever the permission mode. Don't use `--mode auto` to go
+faster: it adds one more model review for commands outside the sandbox.
+
+## Compaction at 786k
+
+By default Google's server tells `agy` to compact at 512k tokens, about half
+of Gemini's 1M window (1,048,576 tokens), so a long session forgets its details
+more often than it has to. The script adds this to `~/.zshrc` (or `~/.bashrc`):
+
+```bash
+export AGY_CLI_AUTO_COMPACT_OVERRIDE=75%
+```
+
+**75% is the most `agy` allows.** It compacts at whichever is lower, the
+override or its ceiling of 786,432 tokens on Gemini (75% of the window). A
+higher value such as `970000` still shows as `Auto-compact at 970.0k` in
+`/context`, yet the conversation compacts at 786k. With `75%`, `/context`
+reads `Auto-compact at 786.4k tokens (overridden by AGY_CLI_AUTO_COMPACT_OVERRIDE=75%)`,
+which is what actually happens. It also takes a token count (`500000`) or
+`K`/`M` shorthand (`400K`).
+
+**It costs quota.** Every call re-sends the whole conversation, and Google
+charges for cached tokens too. Measured on this setup, a million cached tokens
+cost about 0.03 points of the weekly Gemini quota, a million uncached ones
+about 0.35, a million output tokens about 1.7. So a call late in a 786k
+conversation costs roughly 0.023 points before it writes a word, against 0.015
+at 500k. If quota matters more than memory, set a lower number.
+
+## Where your quota goes
+
+```bash
+python3 muzzpi/agy/usage-report.py            # last 7 days; --days 30 for more
+```
+
+It reads only `agy`'s own files and never starts `agy`. Per day it shows:
+
+- **The agent's calls:** uncached and cached input, average input per call,
+  output, compactions, subagent calls.
+- **The hidden safety monitors.** Before most edits and shell commands, `agy`
+  asks a small model (`sir_flash_lite`) whether the step looks risky. When it
+  says yes, a bigger model (`severe_internal_risks_agy`) reads up to 100k tokens
+  of the conversation. These calls are never cached, are missing from `/usage`
+  and from the conversation files, and are counted here from `agy`'s logs.
+  Whether they draw your quota is open
+  ([#1886](https://github.com/google-antigravity/antigravity-cli/issues/1886));
+  Google has not answered.
+- **Cache breaks:** calls whose cached input fell below half of the call before,
+  so the conversation was billed again in full. `idle` means the gap before it
+  was over 5 minutes; `dropped mid-turn` means the cache vanished with no gap,
+  on Google's side.
+- **Quota drops** in percentage points, once the status line has recorded some
+  history (below).
+
+The status line appends each change of the quota buckets to
+`~/.gemini/antigravity-cli/quota-history.jsonl`, one short line per change.
+That file is what lets the report put a quota drop next to the calls that
+caused it.
+
+What saves quota, from measuring this setup:
+
+- **Don't come back to a big conversation after a long break.** The cache
+  rarely survives 30 minutes, so the next message re-sends everything at full
+  price. Run `/compact` before you step away, or start a new conversation.
+- **Subagents and `/swarm` multiply everything:** each one is a full agent with
+  its own context and its own safety checks.
+- **Higher effort means more thinking tokens on every call;** use `Low` for
+  routine edits.
 
 ## The status line
 
@@ -66,6 +144,28 @@ One line under the prompt. Plain text; colour only when something needs you:
 - Context turns yellow at 70% and red at 85%. Quota turns yellow under 20% and
   red under 5%, and then shows how long until it resets.
 - On a narrow pane it drops the least useful parts first.
+
+## Web pages through crawlapi
+
+The script makes [crawlapi](https://docs.crawlapi.dev/mcp)'s hosted MCP server
+the only way `agy` reads a public page, in place of its own `read_url_content`:
+
+| File | What it holds |
+|---|---|
+| `~/.gemini/config/mcp_config.json` | `crawlapi` at `https://mcp.crawlapi.dev/mcp`, its three tools loaded eagerly so the model calls `mcp_crawlapi_scrape`, `mcp_crawlapi_site` and `mcp_crawlapi_account` directly, 300 s per call |
+| `~/.gemini/config/rules/web-reading.md` | an always-on rule: which crawlapi tool for which job, what each failure means, and that `curl` stays for localhost, JSON APIs, headers and downloads |
+| `settings.json` deny rule `read_url(*)` | `read_url_content` is refused, so the model cannot drift back to it |
+
+`scrape` reads one page or document (PDF, Office, EPUB, CSV, JSON, feeds, X
+posts with their replies, YouTube videos) as markdown or structured JSON;
+long pages come in 48 KB windows that continue with `offset`. `site` crawls
+one host within the page and credit limits you give it. `search_web` still
+finds pages. Sign-in is OAuth in the browser, so no key sits in a file; the
+token lives in `agy`'s own store.
+
+To undo it: delete the `crawlapi` entry from `mcp_config.json`, delete
+`web-reading.md`, and move `read_url(*)` from **Deny** to **Allow** in
+`/permissions`.
 
 ## Telemetry
 
@@ -119,8 +219,13 @@ Also installs:
 ## Before you run it
 
 - **This is full auto.** Nothing asks before it runs a command or edits a
-  file; only the deny list is blocked.
+  file, anywhere. Only the deny list and `agy`'s own system command denylist
+  still block, even under `--dangerously-skip-permissions`.
 - **Work or school Google accounts** can have admin rules that override some of
   these settings.
-- **Undo:** copy `settings.json.bak-<date>` back over `settings.json`, and
-  delete the two lines from `~/.zshrc`.
+- **Undo:** copy `settings.json.bak-<date>` back over `settings.json`, delete
+  the three `export` lines and the `agy()` function from `~/.zshrc`, and delete
+  `~/.gemini/antigravity-cli/quota-history.jsonl` if you want.
+- **Nothing here drives `agy` for you or switches off Google's checks.** Google
+  suspends accounts that wrap or automate `agy`; this setup only changes
+  settings `agy` documents and reads the files it writes.

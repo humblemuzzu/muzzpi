@@ -1,0 +1,38 @@
+{
+  "opencode": [
+    "opencode-go/beam-free",
+    "opencode-go/claude-haiku-5-5",
+    "opencode-go/deepseek-v4-pro",
+    "opencode-go/deepseek-v4.1-flash",
+    "opencode-go/gemini-4-argon",
+    "opencode-go/glm-5.3",
+    "opencode-go/glm-5.3-flash",
+    "opencode-go/gpt-5.6-luna",
+    "opencode-go/gpt-6-luna",
+    "opencode-go/grok-4.7",
+    "opencode-go/hy3",
+    "opencode-go/hy4",
+    "opencode-go/hy4-flash-free",
+    "opencode-go/hy4-preview",
+    "opencode-go/kimi-k3.1-pro",
+    "opencode-go/mimo-v2.6-flash",
+    "opencode-go/mimo-v2.6-pro",
+    "opencode-go/minimax-m3",
+    "opencode-go/minimax-m3.1-flash",
+    "opencode-go/qwen3.7-plus",
+    "opencode-go/qwen3.8-flash",
+    "opencode-go/qwen3.8-max",
+    "opencode-go/qwen4-max",
+    "opencode-go/step-5-preview"
+  ],
+  "silk": [
+    "silkcompute/kimi-k3.1-pro-uncensored",
+    "silkcompute/deepseek-v4.1-flash-1017-uncensored",
+    "silkcompute/glm-5.3-uncensored",
+    "silkcompute/glm-5.3-flash-uncensored",
+    "silkcompute/hy4-uncensored",
+    "silkcompute/ergo-1.0-cyber",
+    "silkcompute/kimi-k3.1-pro",
+    "silkcompute/deepseek-v4.1-flash-1017"
+  ]
+}

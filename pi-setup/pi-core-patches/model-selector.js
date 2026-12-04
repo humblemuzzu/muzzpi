@@ -9,17 +9,33 @@ import { theme } from "../theme/theme.js";
 import { DynamicBorder } from "./dynamic-border.js";
 import { keyDisplayText, keyHint } from "./keybinding-hints.js";
 const MAX_VISIBLE = 10;
-// LOCAL PATCH (muzzpi): a third "opencode" scope, listing only the provider/model ids in
-// ~/.pi/agent/opencode-scope.json. Without that file the scope is absent and this behaves exactly as stock.
-const OPENCODE_SCOPE_FILE = join(homedir(), ".pi", "agent", "opencode-scope.json");
-const OPENCODE_SCOPE = (() => {
-    try {
-        const parsed = JSON.parse(readFileSync(OPENCODE_SCOPE_FILE, "utf8"));
-        return new Set(Array.isArray(parsed) ? parsed.filter((entry) => typeof entry === "string") : []);
+// LOCAL PATCH (muzzpi): named model scopes, read from <agent dir>/model-scopes.json as
+// {"<tab>": ["provider/model", ...]}. Each tab with listed models follows "scoped" in Tab's
+// cycle. Without the file the picker has stock's two scopes; the old single-list
+// opencode-scope.json still works as the "opencode" tab.
+const MODEL_SCOPES = (() => {
+    const scopes = new Map();
+    const read = (name) => {
+        try {
+            return JSON.parse(readFileSync(join(homedir(), ".pi", "agent", name), "utf8"));
+        }
+        catch {
+            return undefined;
+        }
+    };
+    const parsed = read("model-scopes.json");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [name, ids] of Object.entries(parsed)) {
+            if (Array.isArray(ids))
+                scopes.set(name, new Set(ids.filter((entry) => typeof entry === "string")));
+        }
     }
-    catch {
-        return new Set();
+    if (scopes.size === 0) {
+        const legacy = read("opencode-scope.json");
+        if (Array.isArray(legacy))
+            scopes.set("opencode", new Set(legacy.filter((entry) => typeof entry === "string")));
     }
+    return scopes;
 })();
 /**
  * Component that renders a model selector with search
@@ -39,7 +55,8 @@ export class ModelSelectorComponent extends Container {
     listContainer;
     allModels = [];
     scopedModelItems = [];
-    opencodeModelItems = [];
+    scopeModelItems = new Map();
+    scopeNames = [];
     activeModels = [];
     filteredModels = [];
     selectedIndex = 0;
@@ -75,7 +92,7 @@ export class ModelSelectorComponent extends Container {
         this.addChild(new DynamicBorder());
         this.addChild(new Spacer(1));
         // Add hint about model filtering
-        if (scopedModels.length > 0 || OPENCODE_SCOPE.size > 0) {
+        if (scopedModels.length > 0 || MODEL_SCOPES.size > 0) {
             this.scopeText = new Text(this.getScopeText(), 0, 0);
             this.addChild(this.scopeText);
             this.scopeHintText = new Text(this.getScopeHintText(), 0, 0);
@@ -134,7 +151,16 @@ export class ModelSelectorComponent extends Container {
             id: scoped.model.id,
             model: scoped.model,
         }));
-        this.opencodeModelItems = this.allModels.filter((item) => OPENCODE_SCOPE.has(`${item.provider}/${item.id}`));
+        this.scopeModelItems = new Map();
+        this.scopeNames = [];
+        for (const [name, ids] of MODEL_SCOPES) {
+            const items = this.allModels.filter((item) => ids.has(`${item.provider}/${item.id}`));
+            this.scopeModelItems.set(name, items);
+            if (items.length > 0)
+                this.scopeNames.push(name);
+        }
+        if (MODEL_SCOPES.has(this.scope) && !this.scopeNames.includes(this.scope))
+            this.scope = "all";
         if (this.scopeText) {
             this.scopeText.setText(this.getScopeText());
         }
@@ -226,19 +252,17 @@ export class ModelSelectorComponent extends Container {
     }
     getScopeText() {
         const label = (scope) => (this.scope === scope ? theme.fg("accent", scope) : theme.fg("muted", scope));
-        const parts = ["all", "scoped", ...(this.opencodeModelItems.length > 0 ? ["opencode"] : [])];
+        const parts = ["all", "scoped", ...this.scopeNames];
         return `${theme.fg("muted", "Scope: ")}${parts.map(label).join(theme.fg("muted", " | "))}`;
     }
     getScopeHintText() {
-        const parts = ["all", "scoped", ...(this.opencodeModelItems.length > 0 ? ["opencode"] : [])];
+        const parts = ["all", "scoped", ...this.scopeNames];
         return keyHint("tui.input.tab", "scope") + theme.fg("muted", ` (${parts.join("/")})`);
     }
     getScopeItems(scope) {
         if (scope === "scoped")
             return this.scopedModelItems;
-        if (scope === "opencode")
-            return this.opencodeModelItems;
-        return this.allModels;
+        return this.scopeModelItems.get(scope) ?? this.allModels;
     }
     isDefaultModel(model) {
         return this.defaultModel?.provider === model.provider && this.defaultModel.id === model.id;
@@ -344,7 +368,7 @@ export class ModelSelectorComponent extends Container {
         const kb = getKeybindings();
         const pageIndex = getSelectPageIndex(kb, keyData, this.selectedIndex, this.filteredModels.length, MAX_VISIBLE);
         if (kb.matches(keyData, "tui.input.tab")) {
-            const scopes = ["all", ...(this.scopedModelItems.length > 0 ? ["scoped"] : []), ...(this.opencodeModelItems.length > 0 ? ["opencode"] : [])];
+            const scopes = ["all", ...(this.scopedModelItems.length > 0 ? ["scoped"] : []), ...this.scopeNames];
             if (scopes.length > 1) {
                 this.setScope(scopes[(scopes.indexOf(this.scope) + 1) % scopes.length]);
                 if (this.scopeHintText) {

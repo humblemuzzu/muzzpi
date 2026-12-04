@@ -63,16 +63,50 @@ else
          "cp pi-setup/pi-core-patches/session-selector.js $PI_DIST/modes/interactive/components/session-selector.js && cp pi-setup/pi-core-patches/keybindings.js $PI_DIST/core/keybindings.js"
 fi
 
-# ── pi core: the model picker's third "opencode" scope ──
-if grep -q "LOCAL PATCH (muzzpi): a third \"opencode\" scope" "$PI_DIST/modes/interactive/components/model-selector.js" 2>/dev/null; then
-    if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if isinstance(d,list) and d and all(isinstance(x,str) and "/" in x for x in d) else 1)' "$PI_AGENT/opencode-scope.json" 2>/dev/null; then
-        pass "pi core: model picker has an opencode scope, allowlist valid ($(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$PI_AGENT/opencode-scope.json")) ids)"
-    else
-        fail "pi core: opencode scope allowlist missing or invalid" \
-             "cp pi-setup/opencode-scope.json $PI_AGENT/opencode-scope.json"
-    fi
+# ── pi core: the model picker's named scopes (opencode, silk, ...) ──
+if grep -q 'LOCAL PATCH (muzzpi): named model scopes' "$PI_DIST/modes/interactive/components/model-selector.js" 2>/dev/null; then
+    SCOPES_REPORT=$(python3 - "$PI_AGENT/model-scopes.json" "$PI_AGENT/models.json" <<'PY'
+import json, sys
+scopes_path, models_path = sys.argv[1:3]
+try:
+    scopes = json.load(open(scopes_path))
+except (OSError, ValueError) as error:
+    print(f"PROBLEM model-scopes.json unreadable: {error}")
+    raise SystemExit
+try:
+    providers = json.load(open(models_path)).get("providers") or {}
+except (OSError, ValueError):
+    providers = {}
+problems, ids = [], 0
+if not isinstance(scopes, dict) or not scopes:
+    problems.append("model-scopes.json is not a non-empty object of scope name → ids")
+else:
+    for name, entries in scopes.items():
+        if not isinstance(entries, list) or not entries:
+            problems.append(f"scope {name} is not a non-empty list")
+            continue
+        for entry in entries:
+            if not isinstance(entry, str) or "/" not in entry:
+                problems.append(f"scope {name}: {entry!r} is not provider/model")
+                continue
+            ids += 1
+            provider, model = entry.split("/", 1)
+            declared = (providers.get(provider) or {}).get("models")
+            if declared is not None and model not in {m.get("id") for m in declared}:
+                problems.append(f"{entry} is not in models.json")
+if problems:
+    print("PROBLEM " + "; ".join(problems))
+else:
+    print(f"OK {len(scopes)} scopes ({', '.join(scopes)}), {ids} ids")
+PY
+) || SCOPES_REPORT="PROBLEM the audit script failed"
+    case "$SCOPES_REPORT" in
+        OK*) pass "pi core: model picker scopes — ${SCOPES_REPORT#OK }" ;;
+        *) fail "pi core: model picker scopes — ${SCOPES_REPORT#PROBLEM }" \
+                "cp pi-setup/model-scopes.json $PI_AGENT/model-scopes.json  # and add any listed model to models.json" ;;
+    esac
 else
-    fail "pi core: model picker opencode scope" \
+    fail "pi core: model picker named scopes" \
          "cp pi-setup/pi-core-patches/model-selector.js $PI_DIST/modes/interactive/components/model-selector.js && node pi-setup/pi-bundle/build-pi-bundle.mjs --pkg $PI_PKG"
 fi
 

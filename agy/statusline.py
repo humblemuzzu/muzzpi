@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 import json
+import os
 import re
 import subprocess
 import sys
+import time
 import unicodedata
 
 RESET = "\033[0m"
@@ -150,11 +152,47 @@ def layout(left, right, width):
     return " " * inset + l_text + " " * max(gap, 2 if r_text else 0) + r_text
 
 
+QUOTA_HISTORY = os.path.expanduser("~/.gemini/antigravity-cli/quota-history.jsonl")
+
+
+def last_line(path):
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(max(fh.seek(0, 2) - 4096, 0))
+            lines = fh.read().decode("utf-8", "replace").strip().splitlines()
+        return lines[-1] if lines else ""
+    except OSError:
+        return ""
+
+
+def save_quota_history(data):
+    """Appends agy's quota buckets whenever they change, so usage-report.py can line quota drops up with calls."""
+    quota = data.get("quota")
+    if not quota:
+        return
+    buckets = {
+        name: [b.get("remaining_fraction"), b.get("reset_time")]
+        for name, b in sorted(quota.items())
+        if isinstance(b, dict)
+    }
+    try:
+        if json.loads(last_line(QUOTA_HISTORY) or "{}").get("quota") == buckets:
+            return
+    except ValueError:
+        pass
+    try:
+        with open(QUOTA_HISTORY, "a") as out:
+            out.write(json.dumps({"t": int(time.time() * 1000), "quota": buckets}) + "\n")
+    except OSError:
+        pass
+
+
 def main():
     try:
         data = json.load(sys.stdin)
     except Exception:
         return
+    save_quota_history(data)
     left, right = build(data)
     print(layout(left, right, data.get("terminal_width") or 100))
 

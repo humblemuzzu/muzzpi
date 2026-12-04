@@ -9,8 +9,11 @@ config in `ghostty/` (`./install.sh ghostty`), and two optional, separate herdr 
 herdr-ghostty`, alias `herdr`) and the Herdr Mac app (`herdr/app/`, `./install.sh herdr-app`).
 They share no settings and neither installer touches the other's files; keep it that way. `agy/` (`./install.sh agy`)
 sets up Google's Antigravity CLI and shares nothing with `pi-setup/`: **never name pi or its tools in `agy/rules` or
-`agy/skills`**, and never make pi drive `agy` (Google suspends accounts for wrapping it). README.md is the public pitch;
-keep its numbers true when the facts change.
+`agy/skills`**, and never make pi drive `agy` (Google suspends accounts for wrapping it). `opencode/`
+(`./install.sh opencode`) is likewise separate. Both make crawlapi's hosted MCP (OAuth, signed in per client) their only
+public page reader: agy denies `read_url(*)`, OpenCode denies `webfetch` by permission and by policy (its `explore`
+agent re-allows it after user rules). OpenCode's rule goes in `instructions`, never a global `AGENTS.md`, which would
+stop it reading `~/.claude/CLAUDE.md`. README.md is the public pitch; keep its numbers true when the facts change.
 
 **herdr is opt-in: never wire it into `install.sh pi` or `ghostty`.**
 `ghostty/config` holds only `config-file = ?herdr-keys` (a no-op without the
@@ -134,7 +137,7 @@ bash pi-setup/verify-patches.sh     # read-only audit; each FAIL prints its fix
 | `resource-loader.js` | pi core `dist/core/` | suppresses extension tool-conflict boot errors |
 | `session-selector.js` + `keybindings.js` | pi core | session pinning, `Ctrl+B` in `/resume`; pins in `~/.pi/agent/pinned-sessions.json` (user data) |
 | `session-manager.js` + `session-selector-search.js` | pi core | fast `/resume`: a tool result is counted without being decoded, each file's info cached by size+mtime, a keystroke that extends the query re-matches only the last matches; the list, matches and order stay stock's |
-| `model-selector.js` | pi core `dist/modes/interactive/components/` | the `/model` picker's third scope, **opencode**: it lists only the ids in `<agent dir>/opencode-scope.json` (source `pi-setup/opencode-scope.json`, copied by `install.sh`; a curated list of OpenCode Go ids, each one in pi's catalog). That allowlist is why `enabledModels` can stay short — the opencode models are not in it, and without the file the picker has stock's two scopes. `Tab` cycles all → scoped → opencode |
+| `model-selector.js` | pi core `dist/modes/interactive/components/` | the `/model` picker's named scopes: `<agent dir>/model-scopes.json` maps a tab name to `provider/model` ids (source `pi-setup/model-scopes.json`, copied by `install.sh`) and every non-empty one follows `scoped` in `Tab`'s cycle — `opencode` (curated OpenCode Go ids) and `silk` (all of Silk Compute). That allowlist is why `enabledModels` can stay short. Without the file the picker has stock's two scopes; the old single-list `opencode-scope.json` still works as the `opencode` tab. Silk Compute is an `openai-completions` provider keyed by `$SILK_API_KEY`; its prefix cache is automatic, so `models.json` sends no `prompt_cache_key`, retention or store field |
 | `mcp-index.js` | pi core `dist/extensions/mcp/index.js` | lazy MCP connect (stock connects every enabled server at every session start); a server's `idleTimeout` (s) closes its transport when unused |
 | **pi-tui width patch** | **every** pi-tui copy | conservative grapheme widths; without it the TUI smears on Indic/exotic unicode |
 | **our bundle** | `dist/muzzpi-bundle/`, `pi` → its launcher `pi` | what pi runs: the patched files, bundled; stale after any change to them. The launcher sets `MallocLargeCache=0` (macOS kept ~640 MB of freed buffers per long session) for pi alone: `cli.js` drops it, so nothing pi runs inherits it |
@@ -215,6 +218,7 @@ Rarely used servers stay in the file with `"enabled": false`; `/mcp` turns one o
 | Server | Notes |
 |---|---|
 | `chrome-devtools` | **stdio**, pinned `chrome-devtools-mcp@1.14.0`: perf traces + Insights, Lighthouse, network, console, heap, Puppeteer |
+| `crawlapi` | hosted, `Authorization: Bearer ${CRAWLAPI_API_KEY}` (no OAuth); `site` + `account` from codemode |
 | `astro` | `127.0.0.1:8089/mcp`; runs inside the Astro Mac app (Settings → MCP Server) |
 | `paper` | `127.0.0.1:29979/mcp`; inside Paper Desktop, **read+write** on the open file |
 | `cloudflare*` | remote HTTP; `cloudflare` and `cloudflare-bindings` use OAuth |
@@ -333,7 +337,10 @@ block in that request**: without it the plan endpoint rate-limits the call (429)
 
 **`read_web_page` is one crawlapi.dev call** (`CRAWLAPI_API_KEY` in `~/.zshrc`; `POST /v1/scrape`,
 only `url`, `format`, `timeout`): crawlapi renders and converts, we keep no fetch, HTML parsing or
-fallback. Agents read page content only through it; `curl` in bash stays for APIs, headers and raw HTML.
+fallback; retries follow `error.retryable`. Agents read page content only through it; `curl` in bash
+stays for APIs, headers, raw HTML and localhost. **Never route pi's page reads through the crawlapi
+MCP's `scrape`**: pi cuts the middle out of any MCP text over 20 KB and `scrape` sends 48 KB windows,
+and children have no MCP client. The MCP stays for `site` and `account` (`mcp.json` hides `scrape`).
 
 **`x_search` needs the Grok CLI login, never pi's `/login xai`**: that token reaches the proxy with
 API-tier limits and no X tools, and Grok then invents posts. It renews an expiring token by running
