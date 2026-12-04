@@ -348,6 +348,8 @@ async function runRecipe(esbuild, repoRoot, bundleDir, finalDir) {
 	for (const metafile of metafiles) {
 		for (const input of Object.values(metafile.inputs)) {
 			for (const imported of input.imports) {
+				// esbuild's own helper module (a CommonJS `typeof require`), listed as external but never imported
+				if (imported.path === "<runtime>") continue;
 				if (imported.external && !isBuiltin(imported.path) && !allowedExternalPackages.has(imported.path)) unexpected.add(imported.path);
 			}
 		}

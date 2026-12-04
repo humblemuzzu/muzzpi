@@ -61,7 +61,7 @@ export const PATCHES = [
 		test: "cd pi-setup/extensions/tools && bun test markdown-stream.test.ts",
 		package: "@earendil-works/pi-tui",
 		file: "dist/components/markdown.js",
-		stock: "8683237641521f92a0538e1411e7ecbf5cd9734be49eb0bb68760c45bdefbe92",
+		stock: "8691c7a974a30df5df65c5763f4f4851a3b98002836246d319248ef3dae01c2e",
 		requires: { marked: "18.0.11" },
 		edits: [
 			["const markdownParser = new Marked();\n", `${MARKDOWN_LEX}const markdownParser = new Marked();\n`],
@@ -112,7 +112,7 @@ export const PATCHES = [
 		test: "cd pi-setup/extensions/tools && bun test core-patches.test.ts",
 		package: "@earendil-works/pi-coding-agent",
 		file: "dist/modes/interactive/interactive-mode.js",
-		stock: "7e5b0d760ee281e0b6c263a7460c716ab2806c5b1f576a21d2aea0780e03f388",
+		stock: "ae3f7116e661657cb001e8fd0c1428d8438ec627ecb92191d2f03686f46ac56d",
 		edits: [
 			[
 				"component.updateResult({ ...event.result, isError: event.isError, durationMs: event.durationMs });",

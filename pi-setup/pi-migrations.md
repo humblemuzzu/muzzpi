@@ -12,6 +12,45 @@ file would have silently reverted an upstream feature or fix.
 
 ---
 
+## 1.8.0 (2026-12-04) — from 1.7.0, two core patches and two speed shas re-derived, the builder takes esbuild's `<runtime>`
+
+**Patch drift (registry tarballs, stock 1.7.0 vs 1.8.0):** five core patch files identical. `keybindings.js` (WSL
+check moved to `isWSL`) merged clean. `session-manager.js` (custom session dir: `/new`, `/fork`, `/clone` of a file
+opened without `sessionDir` go to the cwd's default dir, the dir is made on first write) conflicted only in the
+imports: ours adds `open`, upstream swaps `resolve` for `dirname`; both kept. Our hunks byte-identical in both. pi-tui
+`utils.js` unchanged (width patch as is); `markdown.js` changed after the lexer (quote styling), so
+`streaming-markdown` and `tool-row-result` only needed new stock sha256s.
+
+**Bundle: npm drift, not pi.** `standardwebhooks` 1.4.x (2026-12-02) adds `@stablelib/ed25519`, which the Anthropic
+SDK's `^1.0.0` now resolves to (pi's lockfile pins 1.1.1). Its `typeof require` makes esbuild list its own helper
+`<runtime>` as an external import, and the builder refused the build: `update-pi.sh` would have stopped at
+`verify-patches.sh` with pi on `dist/cli.js`. Any fresh install hit it, 1.7.0 too. The builder now skips `<runtime>`;
+`bundle-fidelity` 85/91, the rest dependency drift.
+
+**Checked, nothing to do:** the Claude request is identical to 1.7.0 but for the session id (38 tools, betas, 4×
+1h ttl). DeepSeek: `supportsMidConvoSystemMessages` moved from `deepseek-v4-pro` to `deepseek-flash`; captured wire
+bodies of both are byte-identical to 1.7.0 except a mid-session prompt update (flash: in place, pro: merged into the
+head), which DeepSeek's API accepts live. MCP: the stateless revision is only tried after `initialize` is rejected;
+`validateMcpServerConfig` still keeps unknown fields (`idleTimeout`); every `McpServerConnection` method
+`mcp-index.js` calls still exists; crawlapi, chrome-devtools, mobilebuildmcp and cloudflare-docs answer as on
+1.7.0. Codemode passes `tools`/`console` as globals. A lost terminal now runs `session_shutdown` and an uncaught
+EPIPE is a crash: every child stdin we write has an error handler. `getShellConfig`'s env transport is Windows
+only (our bash spawns `/bin/bash`). Unchanged: `modes/rpc/`, `main.js`, `cli/args.js`, `cache-warmer.js`,
+compaction, `system-prompt.js`, pi-ai `anthropic-messages.js`, pi-tui `tui.js`/`layout.js`. Catalog: Claude entries
+identical; `opencode-go/beam-free`, `hy4-flash-free`, `step-5-preview` removed (out of `model-scopes.json`; the picker
+skipped them silently); GLM 5.3 Flash back to 1,048,576, reserve 78,576. Type check: 248 errors on both, same list.
+Startup: parent 277 ms on both, sub-agent 223 → 228 ms.
+
+**e2e TUI test is flaky:** `waitForIdle` does not count the editor's `writing` label as busy; it failed once under
+the one-time changelog screen and passed 3/3 after.
+
+**Verified:** staged in `/tmp` first (verify 27/27, tests 3,098 / 0 fail on both versions, canary 4/4, payload diff,
+e2e: every agent tool, GitHub, librarian, searchd vs rg, `MD_STREAM_SESSIONS=200`; chad refused `touch`; tool turns
+on Opus, DeepSeek Flash and Pro, River, GLM; TUI: write/edit, `/model` scopes, `/resume` pin and search, `/tree`,
+`/focus`, background finder wake, `continueId` resume, `--session`), then `update-pi.sh 1.8.0` (verify 27/27, smoke,
+canary 4/4), `install.sh pi` (verify 27/27, searchd selftest 1296 / 0 differed), tests 3,098 / 0 fail, payload vs 1.7.0 only
+the session id, live finder + write + edit. 1.7.0's bundle chunks restored with `cp -Rn`. Backup: `~/pi-update-backup-1.7.0-20261204-182101`.
+
 ## 1.7.0 (2026-11-29) — from 1.6.1, one core patch and one speed sha re-derived
 
 **Patch drift (registry tarballs, stock 1.6.1 vs 1.7.0):** six core patch files identical. `session-selector.js`

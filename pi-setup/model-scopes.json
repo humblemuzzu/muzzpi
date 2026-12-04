@@ -1,6 +1,5 @@
 {
   "opencode": [
-    "opencode-go/beam-free",
     "opencode-go/claude-haiku-5-5",
     "opencode-go/deepseek-v4-pro",
     "opencode-go/deepseek-v4.1-flash",
@@ -12,7 +11,6 @@
     "opencode-go/grok-4.7",
     "opencode-go/hy3",
     "opencode-go/hy4",
-    "opencode-go/hy4-flash-free",
     "opencode-go/hy4-preview",
     "opencode-go/kimi-k3.1-pro",
     "opencode-go/mimo-v2.6-flash",
@@ -22,8 +20,7 @@
     "opencode-go/qwen3.7-plus",
     "opencode-go/qwen3.8-flash",
     "opencode-go/qwen3.8-max",
-    "opencode-go/qwen4-max",
-    "opencode-go/step-5-preview"
+    "opencode-go/qwen4-max"
   ],
   "silk": [
     "silkcompute/kimi-k3.1-pro-uncensored",
