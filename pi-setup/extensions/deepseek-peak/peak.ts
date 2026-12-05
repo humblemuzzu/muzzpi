@@ -21,48 +21,27 @@
  * half-open [start, end) reading below is safe.
  */
 
-/** peak windows as [startHourUTC, endHourUTC), half-open. */
-export const PEAK_WINDOWS_UTC: ReadonlyArray<readonly [number, number]> = [
-	[1, 4],
-	[6, 10],
-] as const;
+import { EFFECTIVE_FROM_MS, isPeakAt, PEAK_MULTIPLIER, PEAK_WINDOWS_UTC } from "../stats/core/prices/deepseek-peak";
 
-/** 16:00 UTC, Aug 16 2026 — month is 0-indexed, so 7 = August. */
-export const EFFECTIVE_FROM_MS = Date.UTC(2026, 7, 16, 16, 0, 0, 0);
-
-/** 00:00 Beijing Sun Aug 23 2026 = 16:00 UTC Sat Aug 22 — weekends become all off-peak. */
-export const WEEKEND_OFFPEAK_FROM_MS = Date.UTC(2026, 7, 22, 16, 0, 0, 0);
+/**
+ * The windows, the weekend rule and China's holidays are the shared stats core's (synced from Broski by
+ * stats/sync-core.ts), so this clock and /stats agree on every instant. The holidays need each November's
+ * State Council notice, added there.
+ */
+export {
+	CHINA_HOLIDAYS,
+	EFFECTIVE_FROM_MS,
+	HOLIDAYS_KNOWN_THROUGH,
+	isChinaHoliday,
+	isPeakAt,
+	PEAK_MULTIPLIER,
+	PEAK_WINDOWS_UTC,
+	priceMultiplierAt,
+	WEEKEND_OFFPEAK_FROM_MS,
+} from "../stats/core/prices/deepseek-peak";
 
 const MS_MIN = 60_000;
 const MS_HOUR = 60 * MS_MIN;
-
-/** Beijing is UTC+8 with no DST — the weekend rule is defined in Beijing time. */
-const BEIJING_OFFSET_MS = 8 * MS_HOUR;
-
-/**
- * China's public-holiday rest days, as Beijing dates, from the State Council's
- * notices of 2025-11-04 (2026) and 2026-11-05 (2027). Each November the next
- * year's notice must be added here, or its holidays read as peak.
- */
-const CHINA_HOLIDAYS: ReadonlyArray<readonly [first: string, last: string]> = [
-	["2026-01-01", "2026-01-03"],
-	["2026-02-15", "2026-02-23"],
-	["2026-04-04", "2026-04-06"],
-	["2026-05-01", "2026-05-05"],
-	["2026-06-19", "2026-06-21"],
-	["2026-09-25", "2026-09-27"],
-	["2026-10-01", "2026-10-07"],
-	["2027-01-01", "2027-01-03"],
-	["2027-02-05", "2027-02-13"],
-	["2027-04-03", "2027-04-05"],
-	["2027-05-01", "2027-05-05"],
-	["2027-06-09", "2027-06-09"],
-	["2027-09-15", "2027-09-15"],
-	["2027-10-01", "2027-10-07"],
-];
-
-/** the last year whose holidays are listed; past it, holidays cannot be told from workdays */
-export const HOLIDAYS_KNOWN_THROUGH = 2027;
 
 export type Phase = "pre-launch" | "peak" | "off-peak";
 
@@ -74,43 +53,6 @@ export interface PeakState {
 	next: "peak" | "off-peak";
 	/** price multiplier vs off-peak: 2 during peak, 1 otherwise */
 	multiplier: number;
-}
-
-/** ms elapsed since 00:00 UTC today. */
-function msOfUtcDay(now: Date): number {
-	return (
-		now.getUTCHours() * MS_HOUR +
-		now.getUTCMinutes() * MS_MIN +
-		now.getUTCSeconds() * 1000 +
-		now.getUTCMilliseconds()
-	);
-}
-
-/** Saturday (6) or Sunday (0) in Beijing time — off-peak all day since 2026-08-23. */
-function isBeijingWeekend(now: Date): boolean {
-	const day = new Date(now.getTime() + BEIJING_OFFSET_MS).getUTCDay();
-	return day === 0 || day === 6;
-}
-
-export function isChinaHoliday(now: Date): boolean {
-	const date = new Date(now.getTime() + BEIJING_OFFSET_MS).toISOString().slice(0, 10);
-	return CHINA_HOLIDAYS.some(([first, last]) => date >= first && date <= last);
-}
-
-/** what DeepSeek charges in peak hours, as a multiple of its off-peak rates */
-export const PEAK_MULTIPLIER = 2;
-
-/** the multiple of off-peak rates a request made at `at` is billed at: flat before the scheme began */
-export function priceMultiplierAt(at: Date): number {
-	return at.getTime() >= EFFECTIVE_FROM_MS && isPeakAt(at) ? PEAK_MULTIPLIER : 1;
-}
-
-export function isPeakAt(now: Date): boolean {
-	if (now.getTime() >= WEEKEND_OFFPEAK_FROM_MS && (isBeijingWeekend(now) || isChinaHoliday(now))) {
-		return false;
-	}
-	const t = msOfUtcDay(now);
-	return PEAK_WINDOWS_UTC.some(([s, e]) => t >= s * MS_HOUR && t < e * MS_HOUR);
 }
 
 /**

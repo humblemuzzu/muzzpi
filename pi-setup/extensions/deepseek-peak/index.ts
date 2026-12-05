@@ -104,7 +104,7 @@ function buildReport(now: Date, ctx: ExtensionContext | null): string {
 	});
 	lines.push(`   weekends (Beijing Sat/Sun) and Chinese public holidays are entirely off-peak.`);
 	if (now.getUTCFullYear() > HOLIDAYS_KNOWN_THROUGH) {
-		lines.push(`   ⚠ holidays are listed only through ${HOLIDAYS_KNOWN_THROUGH}: add the State Council's notice for ${now.getUTCFullYear()} to deepseek-peak/peak.ts.`);
+		lines.push(`   ⚠ holidays are listed only through ${HOLIDAYS_KNOWN_THROUGH}: add the State Council's notice for ${now.getUTCFullYear()} to CHINA_HOLIDAYS in Broski's stats core, then run stats/sync-core.ts.`);
 	}
 
 	lines.push(``);

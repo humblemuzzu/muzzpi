@@ -1,6 +1,6 @@
 /**
- * /stats — usage analytics over every session pi, Claude Code, Codex and
- * OpenCode left on this Mac: spend, tokens, cache, models, tools, agents,
+ * /stats — usage analytics over every session pi, Claude Code, Codex,
+ * OpenCode and Antigravity left on this Mac: spend, tokens, cache, models, tools, agents,
  * projects and commits, rhythm, and a yearly-review card.
  *
  * Read-only over each harness's own files and the repos sessions ran in;
@@ -18,7 +18,7 @@ import { burn, type Dataset, monthWindow, prepare, RANGES, type RangeId, summari
 import { bold, card, center, clampLines, dot, HARNESS_COLOR, hbar, type Ink, int, money, pad, plain } from "./draw";
 import { commitsSince, loadGit } from "./git";
 import { type IngestProgress, ingestAll, ingestPiWarm, type SourceStatus } from "./ingest";
-import { type CatalogModel, PriceBook } from "./pricing";
+import { priceBook } from "./pricing";
 import { dayKey, HARNESS_LABEL, HARNESSES } from "./record";
 import { markdownReport } from "./report";
 import { readSettings, todayText, widgetLine, writeSettings } from "./today";
@@ -72,18 +72,13 @@ const WORDS: Word[] = [
 	...RANGES.map((r) => ({ name: r.id, description: `open the view at the ${RANGE_LABEL[r.id]}` })),
 ];
 
-/** pi's model catalog, the only price list used: local, and the same one pi prices its own turns from. */
-function priceBook(ctx: ExtensionContext): PriceBook {
-	return new PriceBook(ctx.modelRegistry.getAll() as unknown as CatalogModel[]);
-}
-
 interface Loaded {
 	ds: Dataset;
 	problems: string[];
 }
 
 async function load(ctx: ExtensionContext, onProgress?: (p: IngestProgress) => void, signal?: AbortSignal): Promise<Loaded> {
-	const { records, status } = await ingestAll({ piSessions: sessionsDir(), cacheDir: cacheDir(), prices: priceBook(ctx), onProgress, signal });
+	const { records, status } = await ingestAll({ piSessions: sessionsDir(), cacheDir: cacheDir(), prices: priceBook(), onProgress, signal });
 	const firstSeen = new Map<string, number>();
 	for (const r of records) if (r.cwd && r.startMs) firstSeen.set(r.cwd, Math.min(firstSeen.get(r.cwd) ?? Infinity, r.startMs));
 	const problems = HARNESSES.filter((h) => status[h].state === "failed").map((h) => `${HARNESS_LABEL[h]} could not be read (${status[h].error}); showing what was read before.`);
@@ -205,7 +200,7 @@ async function exportReport(ctx: ExtensionContext, range: RangeId): Promise<void
 
 /** The widget's line, or undefined while pi has no ledger: the widget never triggers a full read. */
 async function todayLine(ctx: ExtensionContext, budget: number | undefined): Promise<string | undefined> {
-	const records = await ingestPiWarm(sessionsDir(), cacheDir(), priceBook(ctx));
+	const records = await ingestPiWarm(sessionsDir(), cacheDir(), priceBook());
 	if (!records) return undefined;
 	const now = Date.now();
 	const today = dayKey(now);
@@ -323,7 +318,7 @@ async function setBudget(ctx: ExtensionContext, text: string, widget: TodayWidge
 export function statsMenu(widgetOn: boolean, budget: number | undefined): MenuSpec {
 	return {
 		title: "Stats",
-		status: ["Spend, tokens, cache, models, tools and projects across pi, Claude Code, Codex and OpenCode."],
+		status: ["Spend, tokens, cache, models, tools and projects across pi, Claude Code, Codex, OpenCode and Antigravity."],
 		items: [
 			{ id: "open", label: "Open stats", note: SHORTCUT },
 			{ id: "export", label: "Write a report", description: "A Markdown file for a time range you pick." },

@@ -91,14 +91,14 @@ test("a turn pi recorded at $0 is priced from the catalog and marked estimated",
 	expect(u[U.estimated]).toBe(5);
 });
 
-test("an [opencode] import records the identity OpenCode gives the same turn", () => {
+test("an [opencode] import is marked as OpenCode's and counts nothing", () => {
 	const rec = readLines(spec, "/s/c.jsonl", [
 		header("s3", T0),
 		entry("session_info", T0, { name: "[opencode] Background: find it" }),
 		assistant(T0 + 5000, { input: 11, output: 42, cacheRead: 896, cacheWrite: 0, cost: { total: 0 } }),
 	]);
 	expect(rec.importOf).toBe("opencode");
-	expect(Object.keys(rec.dedup)).toEqual([`${T0 + 5000}:11:42:896:0`]);
+	expect(rec.usage).toEqual({});
 });
 
 test("a fork skips its parent's copied entries only while the parent is on disk", () => {

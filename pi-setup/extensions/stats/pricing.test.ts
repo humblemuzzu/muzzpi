@@ -1,57 +1,77 @@
 import { describe, expect, test } from "bun:test";
-import { estimate, PriceBook, priceUsage, ratesCurrent } from "./pricing";
+import { tokens, type UsageCall } from "./core/call";
+import { callTurn, priceBook, priceCall } from "./pricing";
 import { PRICES } from "./test-helpers";
 
-const usage = (u: Partial<{ input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h: number }>) => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, ...u });
+const call = (over: Partial<UsageCall> = {}): UsageCall => ({
+	key: "k",
+	ms: Date.parse("2026-11-01T12:00:00Z"),
+	provider: "anthropic",
+	model: "claude-opus-5",
+	tokens: tokens(1e6, 0, 0, 0, 0, 0),
+	kind: "main",
+	webSearches: 0,
+	speed: "standard",
+	geo: "global",
+	storedUsd: undefined,
+	trustStored: false,
+	effort: "high",
+	error: false,
+	aborted: false,
+	durationMs: 0,
+	agent: undefined,
+	...over,
+});
 
-describe("lookup takes exact matches only", () => {
-	test("the provider's own row, then its dated snapshot folded away", () => {
-		expect(PRICES.lookup("anthropic/claude-opus-5")?.rates.input).toBe(5);
-		expect(PRICES.lookup("anthropic/claude-opus-5-20261001")?.rates.input).toBe(5);
+describe("priceCall", () => {
+	test("a figure the harness recorded and the reader trusts stands, and is not an estimate", () => {
+		expect(priceCall(PRICES, call({ storedUsd: 1.5, trustStored: true }))).toMatchObject({ estimated: false, unpriced: false, cost: { total: 1.5 } });
 	});
 
-	test("a subscription plan's $0 row falls through to the model's real tariff", () => {
-		expect(PRICES.lookup("openai-codex/gpt-6")?.rates.input).toBe(2);
-		expect(PRICES.lookup("zai-coding-plan/glm-6")?.rates.input).toBe(1);
+	test("no recorded figure, or one the reader distrusts, is priced from the book", () => {
+		expect(priceCall(PRICES, call())).toMatchObject({ estimated: true, cost: { input: 5, total: 5 } });
+		expect(priceCall(PRICES, call({ storedUsd: 99, trustStored: false })).cost.total).toBe(5);
 	});
 
-	test("an unlisted provider borrows a first-party row, then a reseller row, then OpenRouter's", () => {
-		expect(PRICES.lookup("codex-desktop/gpt-6")?.rates.input).toBe(2);
-		expect(PRICES.lookup("openai/gpt-6-codex")?.rates.input).toBe(1);
-		expect(PRICES.lookup("opencode/kimi-k3")?.rates.input).toBe(0.6);
+	test("a subscription plan's $0 row is priced at the model's per-token rate", () => {
+		expect(priceCall(PRICES, call({ provider: "openai-codex", model: "gpt-6", tokens: tokens(100_000, 0, 0, 0, 0, 0) })).cost.total).toBeCloseTo(0.2, 12);
 	});
 
-	test("free models are free, near misses are unpriced", () => {
-		expect(PRICES.lookup("opencode/big-pickle")?.rates.output).toBe(0);
-		expect(PRICES.lookup("opencode/glm-5-free")?.rates.output).toBe(0);
-		expect(PRICES.lookup("anthropic/claude-opus-5-1")).toBeUndefined();
-		expect(PRICES.lookup("openai/gpt-6x")).toBeUndefined();
+	test("a model nothing prices is unpriced at $0; a free model is free, not unpriced", () => {
+		expect(priceCall(PRICES, call({ provider: "nobody", model: "mystery" }))).toMatchObject({ unpriced: true, estimated: false, cost: { total: 0 } });
+		expect(priceCall(PRICES, call({ provider: "opencode", model: "big-pickle" }))).toMatchObject({ unpriced: false, cost: { total: 0 } });
+	});
+
+	test("the prompt picks the tier and speed replaces the rates; web searches are in the total, not the token parts", () => {
+		const gpt = (input: number, over: Partial<UsageCall> = {}) => priceCall(PRICES, call({ provider: "openai", model: "gpt-6", tokens: tokens(input, 0, 0, 0, 1e6, 0), ...over }));
+		expect(gpt(272_000).cost.output).toBe(10);
+		expect(gpt(272_001).cost.output).toBe(15);
+		expect(gpt(0, { speed: "fast" }).cost.output).toBe(20);
+		const searched = priceCall(priceBook(), call({ model: "claude-sonnet-5-5", tokens: tokens(0, 0, 0, 0, 0, 0), webSearches: 3 }));
+		expect(searched.cost.total).toBeCloseTo(0.03, 12);
+		expect(searched.cost.input + searched.cost.output + searched.cost.cacheRead + searched.cost.cacheWrite).toBe(0);
 	});
 });
 
-describe("priceUsage is pi's own formula", () => {
-	test("each bucket at its rate", () => {
-		const c = priceUsage(PRICES.lookup("anthropic/claude-opus-5")!.rates, usage({ input: 1e6, output: 1e6, cacheRead: 1e6, cacheWrite: 1e6 }));
-		expect(c).toEqual({ input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25, total: 36.75 });
-	});
-
-	test("1h cache writes bill at twice the input rate", () => {
-		const c = priceUsage(PRICES.lookup("anthropic/claude-opus-5")!.rates, usage({ cacheWrite: 2e6, cacheWrite1h: 1e6 }));
-		expect(c.cacheWrite).toBe(6.25 + 10);
-	});
-
-	test("the prompt size picks the tier for the whole request", () => {
-		const rates = PRICES.lookup("openai/gpt-6")!.rates;
-		expect(priceUsage(rates, usage({ input: 200_000, cacheRead: 72_000, output: 1e6 })).output).toBe(10);
-		expect(priceUsage(rates, usage({ input: 200_000, cacheRead: 72_001, output: 1e6 })).output).toBe(15);
-	});
+test("the bundled book prices from vendors' pages at the date of the call", () => {
+	const read = (iso: string) => priceCall(priceBook(), call({ model: "claude-sonnet-5-5", ms: Date.parse(iso), tokens: tokens(0, 1e6, 0, 0, 0, 0) })).cost.cacheRead;
+	expect(read("2026-10-06T23:59:59Z")).toBeCloseTo(0.2, 12);
+	expect(read("2026-10-07T00:00:00Z")).toBeCloseTo(0.1, 12);
 });
 
-test("estimates record the rates they used, and notice when the catalog changes", () => {
-	const rates: Record<string, string> = {};
-	expect(estimate(PRICES, rates, "anthropic/claude-opus-5", usage({ output: 1e6 }))).toMatchObject({ estimated: true, unpriced: false });
-	expect(estimate(PRICES, rates, "nobody/mystery", usage({ output: 10 }))).toMatchObject({ estimated: false, unpriced: true, cost: { total: 0 } });
-	expect(ratesCurrent(PRICES, rates)).toBe(true);
-	const repriced = new PriceBook([{ provider: "anthropic", id: "claude-opus-5", cost: { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 } }]);
-	expect(ratesCurrent(repriced, rates)).toBe(false);
+test("callTurn keys the turn by provider and model, folding Anthropic's dated ids, and keeps its outcome", () => {
+	const c = call({ model: "claude-opus-5-20261001", tokens: tokens(10, 20, 40, 30, 50, 5), error: true, durationMs: 900 });
+	expect(callTurn(c, priceCall(PRICES, c), [{ name: "bash", args: {} }])).toMatchObject({
+		model: "anthropic/claude-opus-5",
+		thinking: "high",
+		input: 10,
+		cacheRead: 20,
+		cacheWrite: 40,
+		cacheWrite1h: 30,
+		output: 50,
+		reasoning: 5,
+		stop: "error",
+		durationMs: 900,
+		calls: [{ name: "bash" }],
+	});
 });

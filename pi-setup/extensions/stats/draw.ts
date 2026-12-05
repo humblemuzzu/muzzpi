@@ -46,6 +46,7 @@ export const HARNESS_COLOR: Record<Harness, RGB> = {
 	claude: [217, 119, 87],
 	codex: [52, 211, 153],
 	opencode: [96, 165, 250],
+	agy: [244, 114, 182],
 };
 
 export interface Ramp {

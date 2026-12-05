@@ -1,0 +1,28 @@
+{
+	"broski": "8ca5e8662985fdda835aebae5dc736cb5d3ea18a",
+	"files": {
+		"call.ts": "bba36e570e3e375fdc4aebdb6fc99d74760dc1de50ab9424407b74c465084525",
+		"normalize.ts": "5e762974671bfe00a76ea4f3bba63f8a8fd5a1dacea68b800584a3288b9f89b4",
+		"prices/book.ts": "a6fe00158af2a54d37a8357da3bc585700506381e3447b8800dc22e667fa711b",
+		"prices/catalog.ts": "1c69a480c47be7fd369aae8459a8daf04022a21632625c367bd111e676706354",
+		"prices/data/anthropic.ts": "7ea19219e81570cb8133306b622b0c9f63daedf85b31ccc82d68cf2c41d8e146",
+		"prices/data/deepseek.ts": "322d72ffff04c9db121def196d854a3190e0d53432bdc7a458099271c76175d2",
+		"prices/data/google.ts": "90713546b7d8930385404f72077fddc372d3cc5055c142199ab0d67451a27ffa",
+		"prices/data/index.ts": "02539076ff1613216735091c10d65a1660cff67d168e4efbed64ab582115e948",
+		"prices/data/openai.ts": "00884b0276aa5c62158989944d6bb73972459b6f2c6f69cdd7777bbdbc5e76e1",
+		"prices/data/xai.ts": "23e6e0f94f012188c5bd459bbf81341fb9017e8380ab2292cf010f0c1d8b7c0c",
+		"prices/data/zai.ts": "2b385b4456dc847d45d15a8a7338218210e1760737565fc8ddc315d17782a670",
+		"prices/deepseek-peak.ts": "03baa2a4674904144f02650ce9bd95bc8e8c8e73d639105b1665b05bc2183452",
+		"prices/snapshot.json": "3f27d1d207deb01de32bfa8521ed49de402b0773b865a42ee38d8e35b2216e89",
+		"prices/snapshot.ts": "a4a4dcf91fc77602135869f133146600140224fa6bccb7cbc97b1d3f5200fe53",
+		"prices/types.ts": "e90da952406087710dbf5f6f7eae729683b1c70d057a084d37d96186e4157a2b",
+		"readers/agy-db.ts": "6d85110ac1695ef13ed51213073cf99ac84ea6ecaac58cae5f78d56de191c599",
+		"readers/agy.ts": "08c4e0f8e5c11e28b6dda091cb49d448ccb8642b8f55328e99c7318fcb61f74b",
+		"readers/claude.ts": "530d8fae225ba172e5774968c855d7b39d3beeab21b04632b10eb0d9ce02325f",
+		"readers/opencode-db.ts": "eaeb6e803b797fad4489926c26cf2155816fc3e478769074d87bde5eafeeea79",
+		"readers/opencode.ts": "9c334333b73289334854fa420806638b01b011d3463d9790f11af57d88542e95",
+		"readers/pi.ts": "32e2c7a2345643c34c4ff501ce6306294edb4e32dfca2c9e9a9b5c7329933e31",
+		"readers/protobuf.ts": "1b96f0020f6655bef72f52cb0cc1c55af86ed0845ad969e703f6eb9414429483",
+		"sqlite.ts": "7f38894ab6a6febbff71a0aa683c47ce156b01b2c63e3c23234bcf5b6456b990"
+	}
+}

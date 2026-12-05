@@ -1,3 +1,4 @@
+import type { CatalogCard } from "./core/prices/types";
 import { PriceBook } from "./pricing";
 import { emptyRecord, type Harness, type Role, type SessionRecord } from "./record";
 import type { FileSpec, LineEnv } from "./sources/files";
@@ -6,18 +7,23 @@ export const MIN = 60_000;
 export const T0 = new Date(2026, 9, 10, 9, 0, 0).getTime();
 export const iso = (ms: number) => new Date(ms).toISOString();
 
-/** A small catalog in pi's shape: one row per provider/model, prices per million tokens. */
-export const PRICES = new PriceBook([
-	{ provider: "anthropic", id: "claude-opus-5", cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 } },
-	{ provider: "anthropic", id: "claude-sonnet-5", cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } },
-	{ provider: "openai", id: "gpt-6", cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 0, tiers: [{ inputTokensAbove: 272_000, input: 4, output: 15, cacheRead: 0.4, cacheWrite: 0 }] } },
-	{ provider: "openai-codex", id: "gpt-6", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
-	{ provider: "opencode", id: "gpt-6-codex", cost: { input: 1, output: 8, cacheRead: 0.1, cacheWrite: 0 } },
-	{ provider: "opencode", id: "big-pickle", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
-	{ provider: "zai", id: "glm-6", cost: { input: 1, output: 4, cacheRead: 0.2, cacheWrite: 0 } },
-	{ provider: "zai-coding-cn", id: "glm-6", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
-	{ provider: "openrouter", id: "moonshotai/kimi-k3", cost: { input: 0.6, output: 2.5, cacheRead: 0.15, cacheWrite: 0 } },
-]);
+const card = (input: number, output: number, cacheRead: number, cacheWrite5m: number, extra: Partial<CatalogCard> = {}): CatalogCard => ({ input, output, cacheRead, cacheWrite5m, ...extra });
+
+/** A small catalog and no vendor pages, so every price a test sees is one of these. USD per million tokens. */
+export const PRICES = new PriceBook(
+	[],
+	new Map<string, CatalogCard>([
+		["anthropic/claude-opus-5", card(5, 25, 0.5, 6.25)],
+		["anthropic/claude-sonnet-5", card(3, 15, 0.3, 3.75)],
+		["openai/gpt-6", card(2, 10, 0.2, 0, { tiers: [{ fromPrompt: 272_001, input: 4, output: 15, cacheRead: 0.4, cacheWrite5m: 0 }], fast: { input: 4, output: 20, cacheRead: 0.4 } })],
+		["openai-codex/gpt-6", card(0, 0, 0, 0)],
+		["opencode/gpt-6-codex", card(1, 8, 0.1, 0)],
+		["opencode/big-pickle", card(0, 0, 0, 0)],
+		["zai/glm-6", card(1, 4, 0.2, 0)],
+		["zai-coding-cn/glm-6", card(0, 0, 0, 0)],
+		["moonshotai/kimi-k3", card(0.6, 2.5, 0.15, 0)],
+	]),
+);
 
 export function env(seen = new Map<string, string>(), parentExists: (p: string) => boolean = () => false): LineEnv {
 	return { prices: PRICES, seen, parentExists };

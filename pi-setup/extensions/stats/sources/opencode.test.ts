@@ -36,7 +36,7 @@ INSERT INTO part VALUES ('prt_4', 'msg_a1', 'ses_root', ${T0 + 1200}, ${T0 + 120
 INSERT INTO part VALUES ('prt_5', 'msg_a1', 'ses_root', ${T0 + 1300}, ${T0 + 1300}, ${json({ type: "step-finish", tokens: { input: 10, output: 90 } })});
 ${assistant("msg_c1", "ses_child", T0 + 2000, { input: 5, output: 50 }, { providerID: "opencode", modelID: "big-pickle", agent: "explore" })}
 ${assistant("msg_f1", "ses_fork", T0 + 1000, { input: 10, output: 90, reasoning: 10, read: 20_000, write: 1000 })}
-INSERT INTO session_message VALUES ('msg_a1', 'ses_root', 'assistant', 1, ${T0 + 1000}, ${T0 + 1000}, ${json({ model: { id: "claude-opus-5", providerID: "anthropic" }, time: { created: T0 + 1000, completed: T0 + 1500 }, tokens: { input: 10, output: 90, reasoning: 10, cache: { read: 20_000, write: 1000 } }, cost: 0 })});
+INSERT INTO session_message VALUES ('msg_a1', 'ses_root', 'assistant', 1, ${T0 + 1000}, ${T0 + 1000}, ${json({ model: { id: "claude-opus-5", providerID: "anthropic", variant: "high" }, time: { created: T0 + 1000, completed: T0 + 1500 }, tokens: { input: 10, output: 90, reasoning: 10, cache: { read: 20_000, write: 1000 } }, cost: 0 })});
 INSERT INTO session_message VALUES ('msg_v2', 'ses_root', 'assistant', 2, ${T0 + 5000}, ${T0 + 5000}, ${json({ model: { id: "gpt-6-codex", providerID: "opencode", variant: "default" }, time: { created: T0 + 5000, completed: T0 + 6000 }, cost: 0.5, tokens: { input: 1000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } }, content: [{ type: "tool", name: "edit", state: { status: "completed", input: { filePath: "/work/app/src/b.ts" } } }] })});
 ${extra}`;
 	execFileSync("sqlite3", [db, sql]);
@@ -65,9 +65,12 @@ describe("reading OpenCode", () => {
 		expect([root.name, root.cwd, root.title]).toEqual(["Login page", "/work/app", "add a login page"]);
 	});
 
-	test("a message only the v2 table holds is read, with its tools and OpenCode's own cost", () => {
+	test("a message only the v2 table holds is read, with its tools, at the list price rather than OpenCode's own figure", () => {
 		const u = usage(first.records, "opencode:ses_root").usage[`${DAY}\topencode/gpt-6-codex\tunknown`];
-		expect([u[U.turns], u[U.cost], u[U.estimated]]).toEqual([1, 0.5, 0]);
+		const list = (1000 * 1 + 100 * 8) / 1e6;
+		expect(u[U.turns]).toBe(1);
+		expect(u[U.cost]).toBeCloseTo(list, 12);
+		expect(u[U.estimated]).toBeCloseTo(list, 12);
 		expect(usage(first.records, "opencode:ses_root").edits).toEqual({ [`${DAY}\topencode\t/work/app/src/b.ts`]: 1 });
 	});
 
@@ -89,6 +92,26 @@ describe("reading OpenCode", () => {
 		const old = usage(first.records, "opencode:legacy:ses_old");
 		expect(Object.values(old.usage).map((v) => v[U.output])).toEqual([2]);
 	});
+});
+
+test("an older session that later shows a call a newer one holds takes it back, and gives it up when it drops it", async () => {
+	const d = mkdtempSync(path.join(os.tmpdir(), "opencode-fork-"));
+	const db = path.join(d, "opencode.db");
+	const data = json({ model: { id: "claude-opus-5", providerID: "anthropic" }, time: { created: T0 }, tokens: { input: 10, output: 90, reasoning: 0, cache: { read: 0, write: 0 } } });
+	const row = (id: string, session: string, ms: number) => `INSERT INTO session_message VALUES (${q(id)}, ${q(session)}, 'assistant', 1, ${ms}, ${ms}, ${data});`;
+	const session = (id: string, created: number, updated: number) => `INSERT INTO session_v2 VALUES (${q(id)}, NULL, '/w', ${q(id)}, ${created}, ${updated});`;
+	const tables = "CREATE TABLE session_v2 (id text PRIMARY KEY, parent_id text, directory text, title text, time_created integer, time_updated integer); CREATE TABLE session_message (id text PRIMARY KEY, session_id text, type text, seq integer, time_created integer, time_updated integer, data text);";
+	execFileSync("sqlite3", [db, `${tables} ${session("ses_f", T0 + 10, T0 + 10)} ${row("m_f", "ses_f", T0 + 10)}`]);
+	const first = await ingestOpencode(undefined, PRICES, () => {}, undefined, d);
+	execFileSync("sqlite3", [db, `${session("ses_p", T0, T0 + 20)} ${row("m_p", "ses_p", T0 + 20)}`]);
+	const next = await ingestOpencode({ records: first.records, stale: false, extra: first.extra }, PRICES, () => {}, undefined, d);
+	const turns = (key: string) => Object.values(usage(next.records, key).usage).reduce((n, v) => n + v[U.turns], 0);
+	expect([turns("opencode:ses_p"), turns("opencode:ses_f")]).toEqual([1, 0]);
+
+	execFileSync("sqlite3", [db, `DELETE FROM session_message WHERE id = 'm_p'; UPDATE session_v2 SET time_updated = ${T0 + 30} WHERE id = 'ses_p';`]);
+	const after = await ingestOpencode({ records: next.records, stale: false, extra: next.extra }, PRICES, () => {}, undefined, d);
+	const turnsAfter = (key: string) => Object.values(usage(after.records, key).usage).reduce((n, v) => n + v[U.turns], 0);
+	expect([turnsAfter("opencode:ses_p"), turnsAfter("opencode:ses_f")]).toEqual([0, 1]);
 });
 
 describe("incremental reads", () => {

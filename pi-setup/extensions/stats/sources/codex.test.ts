@@ -30,6 +30,22 @@ test("each new cumulative total counts its last_token_usage once; repeated snaps
 	expect([rec.key, rec.id, rec.cwd, rec.role]).toEqual([`codex:${THREAD}`, THREAD, "/work/app", "session"]);
 });
 
+test("a per-response usage record is the usage; the token_count after it repeats the same response", () => {
+	const record = (ms: number, id: string, input: number, output: number) => line(ms, "token_usage_record", { response_id: id, usage: usage(input, 0, output, 0) });
+	const seen = new Map<string, string>();
+	const lines = [meta(T0), context(T0), record(T0 + 1, "r1", 1000, 10), tokens(T0 + 2, usage(1000, 0, 10, 0), usage(1000, 0, 10, 0)), record(T0 + 3, "r2", 500, 5), tokens(T0 + 4, usage(1500, 0, 15, 0), usage(500, 0, 5, 0))];
+	const u = readLines(spec, FILE, lines, env(seen)).usage[`${DAY}\topenai/gpt-6\txhigh`];
+	expect([u[U.turns], u[U.input], u[U.output]]).toEqual([2, 1500, 15]);
+	const replay = readLines(spec, FILE.replace(THREAD, "01a070ea-0000-7000-8000-000000000003"), lines, env(seen));
+	expect(replay.usage).toEqual({});
+});
+
+test("the priority service tier is priced at its own rates", () => {
+	const settings = line(T0, "event_msg", { type: "thread_settings_applied", thread_settings: { service_tier: "priority" } });
+	const rec = readLines(spec, FILE, [meta(T0), context(T0), settings, tokens(T0 + 1, usage(0, 0, 1e6, 0), usage(0, 0, 1e6, 0))]);
+	expect(rec.usage[`${DAY}\topenai/gpt-6\txhigh`][U.cost]).toBe(20);
+});
+
 test("cached tokens never exceed the prompt", () => {
 	const rec = readLines(spec, FILE, [meta(T0), context(T0), tokens(T0 + 1, usage(100, 500, 1, 0), usage(100, 500, 1, 0))]);
 	const u = rec.usage[`${DAY}\topenai/gpt-6\txhigh`];

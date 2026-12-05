@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import { A, dayKey, T, U } from "../record";
 import { env, iso, MIN, PRICES, readLines, T0 } from "../test-helpers";
-import { claudeArchive, claudeSpec } from "./claude";
+import { claudeArchive, claudeResiduals, claudeSpec } from "./claude";
 
 const DAY = dayKey(T0);
 const MODEL = "anthropic/claude-opus-5";
@@ -89,6 +89,20 @@ test("a response copied into another file counts once there; a fuller copy adds 
 	expect([out(first), turns(first)]).toEqual([8, 1]);
 	expect([out(second), turns(second)]).toEqual([214 + 5, 1]);
 	expect(second.bash).toEqual({});
+});
+
+test("the session's cost-state ledger adds, as spend only, what no transcript line of the session records", () => {
+	const seen = new Map<string, string>();
+	const usage = (input: number, output: number) => ({ input_tokens: input, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
+	const ledger = JSON.stringify({ type: "cost-state", sessionId: "sess", modelUsage: { "claude-opus-5[1m]": { inputTokens: 1010, outputTokens: 150, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } } });
+	const main = readLines(spec, "/claude/projects/-w/sess.jsonl", [reply(T0, "m1", usage(10, 100)), ledger], env(seen));
+	const agent = readLines(spec, "/claude/projects/-w/sess/subagents/agent-a.jsonl", [reply(T0 + MIN, "a1", usage(0, 50), [], { isSidechain: true })], env(seen));
+	const [residual, ...more] = claudeResiduals([main, agent], PRICES);
+	expect(more).toEqual([]);
+	const u = residual.usage[`${DAY}\t${MODEL}\tunknown`];
+	expect([residual.id, residual.role, u[U.turns], u[U.input], u[U.output]]).toEqual(["sess", "session", 0, 1000, 0]);
+	expect(u[U.cost]).toBeCloseTo((1000 * 5) / 1e6, 12);
+	expect(claudeResiduals([agent], PRICES)).toEqual([]);
 });
 
 test("a resumed transcript's replayed prompts are not counted again", () => {

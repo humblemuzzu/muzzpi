@@ -1,4 +1,7 @@
 import path from "node:path";
+import type { Speed } from "./core/call";
+import type { ClaudeLedger, ClaudeState, LedgerTotals } from "./core/readers/claude";
+import type { PiState } from "./core/readers/pi";
 
 /**
  * One session reduced to day-keyed buckets; any date range is a filter on the
@@ -6,9 +9,9 @@ import path from "node:path";
  * bucket means the same thing whichever tool produced it.
  */
 
-export type Harness = "pi" | "claude" | "codex" | "opencode";
-export const HARNESSES: readonly Harness[] = ["pi", "claude", "codex", "opencode"];
-export const HARNESS_LABEL: Record<Harness, string> = { pi: "pi", claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+export type Harness = "pi" | "claude" | "codex" | "opencode" | "agy";
+export const HARNESSES: readonly Harness[] = ["pi", "claude", "codex", "opencode", "agy"];
+export const HARNESS_LABEL: Record<Harness, string> = { pi: "pi", claude: "Claude Code", codex: "Codex", opencode: "OpenCode", agy: "Antigravity" };
 
 export const U = {
 	turns: 0,
@@ -29,7 +32,7 @@ export const U = {
 	busts: 15,
 	bustCost: 16,
 	idleBusts: 17,
-	/** Cost priced from pi's model catalog because the harness recorded none. */
+	/** Cost from the price book rather than the figure the harness recorded (none, or one known to be wrong). */
 	estimated: 18,
 	/** Turns with tokens but no recorded cost and no catalog price. */
 	unpriced: 19,
@@ -68,13 +71,24 @@ export interface ParseState {
 	prevTurn?: PrevTurn;
 	afterCompaction?: boolean;
 	headerSeen?: boolean;
-	/** The agent run of an agent record has been counted, and whether it has failed. */
+	/**
+	 * The agent run of an agent record has been counted, and whether it has failed. Both start set for a pi
+	 * sub-agent's own file: its parent counts the run and its outcome.
+	 */
 	runCounted?: boolean;
 	runFailed?: boolean;
+	/** pi: what the shared reader knows of the file so far. */
+	pi?: PiState;
+	/** Claude Code: the same, for a transcript. */
+	claude?: ClaudeState;
 	/** Codex: the last cumulative token totals. */
 	totals?: number[];
 	/** Codex: still inside a prefix replayed from another rollout. */
 	replay?: boolean;
+	/** Codex: the service tier the thread runs at. */
+	speed?: Speed;
+	/** Codex: the rollout logs a `token_usage_record` per response, which then supersedes its `token_count` events. */
+	usageRecords?: boolean;
 	/** Tool call id → tool name, for results that only carry the id. */
 	calls?: Record<string, string>;
 }
@@ -98,7 +112,7 @@ export interface SessionRecord {
 	/** The session the spend belongs to; an agent record carries its parent's id. */
 	id: string;
 	agentName?: string;
-	/** A copy of another harness's session (pi's `[opencode] …` imports); dropped when the original is on disk. */
+	/** A copy of another harness's session (pi's `[opencode] …` imports); always dropped: that harness's own record is the session. */
 	importOf?: Harness;
 	cwd: string;
 	name?: string;
@@ -131,8 +145,11 @@ export interface SessionRecord {
 	 * CSV, because copies of one streamed response in different files can carry different counts.
 	 */
 	dedup: Record<string, string>;
-	/** Model → signature of the catalog rates its estimates used; a changed rate re-reads the record. */
-	rates: Record<string, string>;
+	/**
+	 * Claude Code: the session's last `cost-state` ledger if this file holds one, what this file's counted calls
+	 * add up to per ledger model, and its last call; the ledger's excess is spend no transcript line records.
+	 */
+	claude?: { ledger?: ClaudeLedger; transcript: Record<string, LedgerTotals>; lastMs: number };
 	/** `day\tword` to swear words in the prompts typed that day, by root word. */
 	swears?: Record<string, number>;
 	/** Work day (4 am to 4 am) to first and last prompt: when the person was typing, as opposed to agents running. */
@@ -168,7 +185,6 @@ export function emptyRecord(harness: Harness, source: string, role: Role = "sess
 		goals: {},
 		spans: [],
 		dedup: {},
-		rates: {},
 	};
 }
 
@@ -551,27 +567,25 @@ export function addCompaction(rec: SessionRecord, ms: number, tokensBefore: numb
 	if (rec.role === "session") rec.compactions.push([ms, tokensBefore, rec.state.lastModel ?? rec.state.model ?? UNKNOWN_MODEL]);
 }
 
-/** A sub-agent run reported by the parent session (pi's tool results carry the child's usage). */
-export function addAgentRun(
-	rec: SessionRecord,
-	day: string,
-	agent: string,
-	model: unknown,
-	u: { cost?: unknown; input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown; turns?: unknown },
-	failed: boolean,
-	durationMs: number,
-	runs = 1,
-): void {
+/** A sub-agent run its parent recorded; what the run spent arrives through `addAgentSpend`. */
+export function addAgentRun(rec: SessionRecord, day: string, agent: string, model: unknown, failed: boolean, durationMs: number): void {
 	bump(rec.agents, `${day}\t${agent}\t${agentModel(model)}`, A_LEN, [
-		[A.runs, runs],
-		[A.cost, num(u.cost)],
-		[A.input, num(u.input)],
-		[A.output, num(u.output)],
-		[A.cacheRead, num(u.cacheRead)],
-		[A.cacheWrite, num(u.cacheWrite)],
-		[A.turns, num(u.turns)],
+		[A.runs, 1],
 		[A.failures, failed ? 1 : 0],
 		[A.durationMs, durationMs],
+	]);
+}
+
+/** Model spend the parent recorded for a sub-agent, or for a tool's own model work, under that agent and `model`. */
+export function addAgentSpend(rec: SessionRecord, agent: string, model: unknown, t: Turn, turns: number): void {
+	bump(rec.agents, `${dayKey(t.ms)}\t${agent}\t${agentModel(model)}`, A_LEN, [
+		[A.cost, t.cost.total],
+		[A.input, t.input],
+		[A.output, t.output],
+		[A.cacheRead, t.cacheRead],
+		[A.cacheWrite, t.cacheWrite],
+		[A.turns, turns],
+		[A.estimated, t.estimated ? t.cost.total : 0],
 	]);
 }
 

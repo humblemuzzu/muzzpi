@@ -2,7 +2,7 @@ import { createReadStream, existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { type Ledger } from "../ledger";
-import { type PriceBook, ratesCurrent } from "../pricing";
+import type { PriceBook } from "../pricing";
 import type { Harness, SessionRecord } from "../record";
 
 export interface LineEnv {
@@ -39,7 +39,8 @@ export interface FileResult {
 function maxCsv(a: string | undefined, b: string): string {
 	if (!a || !b) return a || b;
 	const x = a.split(",").map(Number);
-	return b.split(",").map((v, i) => Math.max(Number(v) || 0, x[i] || 0)).join(",");
+	const y = b.split(",").map(Number);
+	return Array.from({ length: Math.max(x.length, y.length) }, (_, i) => Math.max(x[i] || 0, y[i] || 0)).join(",");
 }
 
 async function walk(root: string, accept: (f: string) => boolean): Promise<string[]> {
@@ -125,7 +126,7 @@ export async function ingestFiles(spec: FileSpec, ledger: Ledger | undefined, pr
 		if (!st) continue;
 		present.add(files[i]);
 		const prev = cached.get(files[i]);
-		const fresh = !ledger?.stale && prev && ratesCurrent(prices, prev.rates);
+		const fresh = !ledger?.stale && prev;
 		if (prev && fresh && prev.size === st.size && prev.mtimeMs === st.mtimeMs) {
 			keep.push(prev);
 			continue;

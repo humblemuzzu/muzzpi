@@ -1,39 +1,21 @@
 import { readFileSync } from "node:fs";
-import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { estimate, type PriceBook } from "../pricing";
-import {
-	addCalls,
-	addCompaction,
-	addPrompt,
-	addToolResult,
-	addTurn,
-	bump,
-	cleanText,
-	emptyRecord,
-	modelKey,
-	msOf,
-	num,
-	type SessionRecord,
-	textOf,
-	U,
-	U_LEN,
-} from "../record";
+import { tokens, type UsageCall } from "../core/call";
+import { type ClaudeLedger, claudeEntryUsage, claudeLedgerResidual, claudeStatsArchive, largestLedger, type LedgerTotals, ledgerModelKey, sumTotals } from "../core/readers/claude";
+import { callTurn, type PriceBook, type Priced, priceCall } from "../pricing";
+import { addAgentRun, addAgentSpend, addCalls, addCompaction, addPrompt, addToolResult, addTurn, bump, cleanText, dayKey, emptyRecord, modelKey, msOf, num, type SessionRecord, textOf, U, U_LEN } from "../record";
 import type { FileSpec, LineEnv } from "./files";
 
 /**
- * Claude Code transcripts: `<config>/projects/<project>/<session>.jsonl`,
- * with each sub-agent in `<session>/subagents/agent-<id>.jsonl` beside a
- * `.meta.json` naming its type. Claude Code records no cost, so every turn
- * is priced from pi's catalog.
+ * Claude Code transcripts: `<config>/projects/<project>/<session>.jsonl`, with each sub-agent in
+ * `<session>/subagents/agent-<id>.jsonl` beside a `.meta.json` naming its type. Which lines are calls and what they
+ * hold is the shared reader's (`core/readers/claude.ts`); Claude Code records no cost, so every call is priced.
  *
- * A response is written once per content block, and forked sub-agents and
- * resumed sessions copy whole responses into other files; every copy keeps
- * `message.id:requestId`. Copies made mid-stream carry partial counts, so a
- * response counts once, at the largest value any copy reported per bucket.
- * Tool calls, results and prompts count only in the record that first had
- * the response or the prompt.
+ * A response is written once per content block, and forked sub-agents and resumed sessions copy whole responses
+ * into other files; every copy keeps `message.id`. Copies made mid-stream carry partial counts, so a response
+ * counts once, at the largest value any copy reported per bucket. Tool calls, results and prompts count only in
+ * the record that first had the response or the prompt.
  */
 
 export function claudeHome(): string {
@@ -41,18 +23,10 @@ export function claudeHome(): string {
 }
 
 const SKIPPED_PROMPTS = /^\s*(<|\[Request interrupted|Caveat: The messages below)/;
-const NONE = [0, 0, 0, 0, 0, 0, 0];
-
-function usageOf(u: any): number[] {
-	return [
-		num(u?.input_tokens),
-		num(u?.output_tokens),
-		num(u?.cache_read_input_tokens),
-		num(u?.cache_creation_input_tokens),
-		num(u?.cache_creation?.ephemeral_1h_input_tokens),
-		num(u?.output_tokens_details?.thinking_tokens),
-	];
-}
+/** A response's dedup value: the largest count seen per bucket, then the record's fan-out count for it. */
+const SLOTS = 8;
+const FANOUT = 6;
+const WEB = 7;
 
 function agentType(file: string): string {
 	try {
@@ -65,55 +39,60 @@ function agentType(file: string): string {
 	return "subagent";
 }
 
-function onAssistant(rec: SessionRecord, entry: any, ms: number, env: LineEnv): void {
-	const msg = entry.message;
-	const st = rec.state;
-	const model = typeof msg?.model === "string" ? msg.model : "";
-	if (!model || model === "<synthetic>") return;
-	const key = msg.id ? (entry.requestId ? `${msg.id}:${entry.requestId}` : `m:${msg.id}`) : undefined;
-	const now = usageOf(msg.usage);
-	const prior = key ? env.seen.get(key) : undefined;
-	const owned = !key || prior === undefined || key in rec.dedup;
-	const before = prior ? prior.split(",").map(Number) : NONE;
-	const delta = now.map((v, i) => Math.max(0, v - (before[i] || 0)));
-	const slot = [...now.map((v, i) => Math.max(v, before[i] || 0)), before[6] || 0];
+function slotsOf(call: UsageCall): number[] {
+	const t = call.tokens;
+	return [t.input, t.output, t.cacheRead, t.cacheWrite, t.cacheWrite1h, t.reasoning, 0, call.webSearches];
+}
 
-	const mk = modelKey("anthropic", model);
-	if (prior === undefined || delta.some((v) => v > 0)) {
-		const [input, output, cacheRead, cacheWrite, cacheWrite1h, reasoning] = delta;
-		const priced = estimate(env.prices, rec.rates, mk, { input, output, cacheRead, cacheWrite, cacheWrite1h });
-		addTurn(
-			rec,
-			{
-				ms,
-				model: mk,
-				thinking: typeof entry.effort === "string" ? entry.effort : "unknown",
-				input,
-				output,
-				cacheRead,
-				cacheWrite,
-				cacheWrite1h,
-				reasoning: Math.min(reasoning, output),
-				...priced,
-				durationMs: 0,
-				stop: entry.isApiErrorMessage || msg.stop_reason === "error" ? "error" : undefined,
-				calls: [],
-			},
-			true,
-			prior !== undefined,
-		);
+function withSlots(call: UsageCall, s: number[]): UsageCall {
+	return { ...call, tokens: tokens(s[0], s[2], s[3], s[4], s[1], s[5]), webSearches: s[WEB] };
+}
+
+function minus(a: Priced, b: Priced | undefined): Priced {
+	if (!b) return a;
+	const c = (k: keyof Priced["cost"]) => a.cost[k] - b.cost[k];
+	return { ...a, cost: { input: c("input"), output: c("output"), cacheRead: c("cacheRead"), cacheWrite: c("cacheWrite"), total: c("total") } };
+}
+
+function addTranscript(rec: SessionRecord, call: UsageCall): void {
+	const own = (rec.claude ??= { transcript: {}, lastMs: 0 });
+	const key = ledgerModelKey(call.model);
+	own.transcript[key] = sumTotals(own.transcript[key], { ...call.tokens, webSearches: call.webSearches });
+	own.lastMs = Math.max(own.lastMs, call.ms);
+}
+
+/** What a copy adds beyond the counts already seen: the full call's price less the price of what was counted. */
+function addGrowth(rec: SessionRecord, call: UsageCall, before: number[] | undefined, merged: number[], thinking: string, env: LineEnv): void {
+	const grown = merged.map((v, i) => (i === FANOUT ? 0 : v - (before?.[i] ?? 0)));
+	const priced = minus(priceCall(env.prices, withSlots(call, merged)), before && priceCall(env.prices, withSlots(call, before)));
+	const delta = withSlots(call, grown);
+	const turn = { ...callTurn(delta, priced), thinking };
+	addTranscript(rec, delta);
+	if (call.agent === "advisor") {
+		if (!before) addAgentRun(rec, dayKey(call.ms), "advisor", call.model, false, 0);
+		return addAgentSpend(rec, "advisor", call.model, turn, before ? 0 : 1);
 	}
-	if (owned) {
-		const blocks: any[] = Array.isArray(msg.content) ? msg.content : [];
-		const uses = blocks.filter((b) => b?.type === "tool_use" && typeof b.name === "string");
-		for (const b of uses) if (typeof b.id === "string") (st.calls ??= {})[b.id] = b.name;
-		slot[6] = addCalls(rec, ms, uses.map((b) => ({ name: b.name as string, args: b.input })), slot[6]);
-	}
-	if (key) {
-		const csv = slot.join(",");
-		env.seen.set(key, csv);
-		if (owned) rec.dedup[key] = csv;
-	}
+	addTurn(rec, turn, true, before !== undefined);
+}
+
+function onAssistant(rec: SessionRecord, entry: any, calls: readonly UsageCall[], ms: number, env: LineEnv): void {
+	const thinking = typeof entry.effort === "string" ? entry.effort : "unknown";
+	calls.forEach((call, i) => {
+		const prior = env.seen.get(call.key);
+		const owned = prior === undefined || call.key in rec.dedup;
+		const before = prior ? prior.split(",").map(Number) : undefined;
+		const merged = slotsOf(call).map((v, k) => (k === FANOUT ? (before?.[k] ?? 0) : Math.max(v, before?.[k] ?? 0)));
+		if (!before || merged.some((v, k) => v > (before[k] ?? 0))) addGrowth(rec, call, before, merged, thinking, env);
+		if (i === 0 && owned) {
+			const blocks: any[] = Array.isArray(entry.message?.content) ? entry.message.content : [];
+			const uses = blocks.filter((b) => b?.type === "tool_use" && typeof b.name === "string");
+			for (const b of uses) if (typeof b.id === "string") (rec.state.calls ??= {})[b.id] = b.name;
+			merged[FANOUT] = addCalls(rec, ms, uses.map((b) => ({ name: b.name as string, args: b.input })), merged[FANOUT]);
+		}
+		const csv = merged.slice(0, SLOTS).join(",");
+		env.seen.set(call.key, csv);
+		if (owned) rec.dedup[call.key] = csv;
+	});
 }
 
 function onUser(rec: SessionRecord, entry: any, ms: number, env: LineEnv): void {
@@ -148,6 +127,10 @@ export function claudeLine(rec: SessionRecord, line: string, env: LineEnv): void
 		return;
 	}
 	if (!entry || typeof entry !== "object") return;
+	const st = rec.state;
+	st.claude ??= rec.role === "agent" ? { subagent: rec.agentName } : {};
+	const usage = claudeEntryUsage(st.claude, entry);
+	if (usage.ledger) (rec.claude ??= { transcript: {}, lastMs: 0 }).ledger = usage.ledger;
 	if (!rec.cwd && typeof entry.cwd === "string") rec.cwd = entry.cwd;
 	if (!rec.id && typeof entry.sessionId === "string") rec.id = entry.sessionId;
 	if (entry.type === "ai-title" && typeof entry.aiTitle === "string") rec.name = cleanText(entry.aiTitle) ?? rec.name;
@@ -156,7 +139,7 @@ export function claudeLine(rec: SessionRecord, line: string, env: LineEnv): void
 	if (!Number.isFinite(ms)) return;
 	if (!rec.startMs) rec.startMs = ms;
 
-	if (entry.type === "assistant") onAssistant(rec, entry, ms, env);
+	if (entry.type === "assistant") onAssistant(rec, entry, usage.calls, ms, env);
 	else if (entry.type === "user") onUser(rec, entry, ms, env);
 	else if (entry.type === "system" && entry.subtype === "compact_boundary") addCompaction(rec, ms, num(entry.compactMetadata?.preTokens));
 }
@@ -181,56 +164,69 @@ export function claudeSpec(home = claudeHome()): FileSpec {
 	};
 }
 
+function addLedgerCall(rec: SessionRecord, call: UsageCall, prices: PriceBook): void {
+	const priced = priceCall(prices, call);
+	const t = call.tokens;
+	bump(rec.usage, `${dayKey(call.ms)}\t${modelKey("anthropic", call.model)}\tunknown`, U_LEN, [
+		[U.input, t.input],
+		[U.output, t.output],
+		[U.cacheRead, t.cacheRead],
+		[U.cacheWrite, t.cacheWrite],
+		[U.cost, priced.cost.total],
+		[U.costInput, priced.cost.input],
+		[U.costOutput, priced.cost.output],
+		[U.costCacheRead, priced.cost.cacheRead],
+		[U.costCacheWrite, priced.cost.cacheWrite],
+		[U.estimated, priced.estimated ? priced.cost.total : 0],
+		[U.unpriced, priced.unpriced ? 1 : 0],
+	]);
+}
+
 /**
- * Claude Code's own `stats-cache.json` keeps per-model lifetime buckets and
- * per-day input+output tokens for history whose transcripts are gone. Each
- * day gets its share of every bucket in proportion to its tokens: exact in
- * total, estimated in the per-day split. Only days before the first
+ * Claude Code's own `stats-cache.json`, for history whose transcripts are gone: only days before the first
  * transcript day are used, so the two sources never overlap.
  */
 export async function claudeArchive(prices: PriceBook, firstTranscriptDay: string | undefined, home = claudeHome()): Promise<SessionRecord | undefined> {
-	let raw: any;
-	try {
-		raw = JSON.parse(await fs.readFile(path.join(home, "stats-cache.json"), "utf8"));
-	} catch {
-		return undefined;
-	}
-	const daily: Array<{ date: string; tokensByModel: Record<string, number> }> = Array.isArray(raw?.dailyModelTokens) ? raw.dailyModelTokens : [];
-	const lifetime: Record<string, any> = raw?.modelUsage && typeof raw.modelUsage === "object" ? raw.modelUsage : {};
-	const totals = new Map<string, number>();
-	for (const d of daily) for (const [m, v] of Object.entries(d.tokensByModel ?? {})) totals.set(m, (totals.get(m) ?? 0) + num(v));
-
-	const rec = emptyRecord("claude", path.join(home, "stats-cache.json"), "archive");
+	const source = path.join(home, "stats-cache.json");
+	const rec = emptyRecord("claude", source, "archive");
 	rec.key = "claude:archive";
 	rec.id = "archive";
-	for (const d of daily) {
-		if (typeof d.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(d.date)) continue;
-		if (firstTranscriptDay && d.date >= firstTranscriptDay) continue;
-		for (const [model, tokens] of Object.entries(d.tokensByModel ?? {})) {
-			const u = lifetime[model];
-			const total = totals.get(model) ?? 0;
-			if (!u || total <= 0 || num(tokens) <= 0) continue;
-			const share = num(tokens) / total;
-			const input = Math.round(num(u.inputTokens) * share);
-			const output = Math.round(num(u.outputTokens) * share);
-			const cacheRead = Math.round(num(u.cacheReadInputTokens) * share);
-			const cacheWrite = Math.round(num(u.cacheCreationInputTokens) * share);
-			const mk = modelKey("anthropic", model);
-			const { cost, estimated, unpriced } = estimate(prices, rec.rates, mk, { input, output, cacheRead, cacheWrite, cacheWrite1h: 0 });
-			bump(rec.usage, `${d.date}\t${mk}\tunknown`, U_LEN, [
-				[U.input, input],
-				[U.output, output],
-				[U.cacheRead, cacheRead],
-				[U.cacheWrite, cacheWrite],
-				[U.cost, cost.total],
-				[U.costInput, cost.input],
-				[U.costOutput, cost.output],
-				[U.costCacheRead, cost.cacheRead],
-				[U.costCacheWrite, cost.cacheWrite],
-				[U.estimated, estimated ? cost.total : 0],
-				[U.unpriced, unpriced ? 1 : 0],
-			]);
-		}
-	}
+	for (const call of claudeStatsArchive(source, firstTranscriptDay)) addLedgerCall(rec, call, prices);
 	return Object.keys(rec.usage).length ? rec : undefined;
+}
+
+interface SessionLedger {
+	ledgers: Array<{ ledger: ClaudeLedger; cwd: string; source: string }>;
+	totals: Map<string, LedgerTotals>;
+	lastMs: number;
+}
+
+/**
+ * Each session's `cost-state` ledger counts every call its process made, including those no transcript line records
+ * (web helpers, classifiers, compaction). What its largest ledger holds beyond the session's transcripts, read across
+ * every file of the session, is one spend-only record per session, dated at its last call. Derived on each load.
+ */
+export function claudeResiduals(records: readonly SessionRecord[], prices: PriceBook): SessionRecord[] {
+	const sessions = new Map<string, SessionLedger>();
+	for (const r of records) {
+		if (r.harness !== "claude" || !r.claude) continue;
+		const s: SessionLedger = sessions.get(r.id) ?? { ledgers: [], totals: new Map(), lastMs: 0 };
+		sessions.set(r.id, s);
+		for (const [model, t] of Object.entries(r.claude.transcript)) s.totals.set(model, sumTotals(s.totals.get(model), t));
+		s.lastMs = Math.max(s.lastMs, r.claude.lastMs);
+		if (r.claude.ledger) s.ledgers.push({ ledger: r.claude.ledger, cwd: r.cwd, source: r.source });
+	}
+	const out: SessionRecord[] = [];
+	for (const [id, s] of sessions) {
+		const ledger = largestLedger(s.ledgers.map((l) => l.ledger));
+		const from = s.ledgers.find((l) => l.ledger === ledger);
+		if (!ledger || !from || s.lastMs === 0) continue;
+		const rec = emptyRecord("claude", from.source, "session");
+		rec.key = `claude:ledger:${id}`;
+		rec.id = id;
+		rec.cwd = from.cwd;
+		for (const call of claudeLedgerResidual(ledger, s.totals, s.lastMs)) addLedgerCall(rec, call, prices);
+		if (Object.keys(rec.usage).length) out.push(rec);
+	}
+	return out;
 }

@@ -4,11 +4,12 @@ import path from "node:path";
 import { type Ledger, readLedger, writeLedger } from "./ledger";
 import type { PriceBook } from "./pricing";
 import { HARNESSES, type Harness, type SessionRecord } from "./record";
-import { claudeArchive, claudeHome, claudeSpec } from "./sources/claude";
+import { type AgyExtra, agyHomes, ingestAgy } from "./sources/antigravity";
+import { claudeArchive, claudeHome, claudeResiduals, claudeSpec } from "./sources/claude";
 import { codexHome, codexSpec } from "./sources/codex";
 import { type FileSpec, ingestFiles, type Progress } from "./sources/files";
 import { ingestOpencode, type OpencodeExtra, opencodeHome } from "./sources/opencode";
-import { piSpec } from "./sources/pi";
+import { linkPiChildren, piSpec } from "./sources/pi";
 
 export type SourceState = "waiting" | "reading" | "done" | "absent" | "failed";
 
@@ -66,24 +67,13 @@ function sourcePaths(piSessions: string): Record<Harness, string[]> {
 		claude: [path.join(claudeHome(), "projects"), path.join(claudeHome(), "stats-cache.json")],
 		codex: [path.join(codexHome(), "sessions"), path.join(codexHome(), "archived_sessions")],
 		opencode: [opencodeHome()],
+		agy: agyHomes(),
 	};
 }
 
-/** pi sessions imported from another harness whose original turns are still in that harness's ledger. */
+/** pi sessions imported from another harness: that harness's own record is the session, whether or not it survives. */
 export function dropImports(records: SessionRecord[]): SessionRecord[] {
-	const originals = new Map<Harness, Set<string>>();
-	for (const r of records) {
-		if (r.importOf || r.harness === "pi") continue;
-		const set = originals.get(r.harness) ?? originals.set(r.harness, new Set()).get(r.harness)!;
-		for (const k in r.dedup) set.add(k);
-	}
-	return records.filter((r) => {
-		const keys = r.importOf ? Object.keys(r.dedup) : [];
-		if (!keys.length) return true;
-		const set = originals.get(r.importOf!);
-		const found = set ? keys.filter((k) => set.has(k)).length : 0;
-		return found * 2 < keys.length;
-	});
+	return records.filter((r) => !r.importOf);
 }
 
 /**
@@ -123,15 +113,18 @@ export async function ingestAll(opts: IngestOptions): Promise<Loaded> {
 		}
 	};
 
-	const [pi, claude, codex, opencode] = await Promise.all([
+	const [pi, claude, codex, opencode, agy] = await Promise.all([
 		run("pi", files(piSpec(opts.piSessions), opts)),
 		run("claude", files(claudeSpec(), opts)),
 		run("codex", files(codexSpec(), opts)),
 		run("opencode", (ledger, report) => ingestOpencode(ledger as Ledger<OpencodeExtra> | undefined, opts.prices, report, opts.signal)),
+		run("agy", (ledger, report) => ingestAgy(ledger as Ledger<AgyExtra> | undefined, opts.prices, report, opts.signal)),
 	]);
+	linkPiChildren(pi);
 	const archive = status.claude.state === "absent" ? undefined : await claudeArchive(opts.prices, firstDay(claude));
 	if (!opts.signal?.aborted) await fs.unlink(path.join(opts.cacheDir, LEGACY_CACHE)).catch(() => {});
-	return { records: dropImports([...pi, ...claude, ...(archive ? [archive] : []), ...codex, ...opencode]), status };
+	const derived = [...claudeResiduals(claude, opts.prices), ...(archive ? [archive] : [])];
+	return { records: dropImports([...pi, ...claude, ...derived, ...codex, ...opencode, ...agy]), status };
 }
 
 /** pi's sessions only, and only on top of an existing ledger: the widget must never trigger a first full read. */
@@ -140,5 +133,6 @@ export async function ingestPiWarm(piSessions: string, cacheDir: string, prices:
 	if (!ledger || ledger.stale) return undefined;
 	const out = await ingestFiles(piSpec(piSessions), ledger, prices, () => {});
 	if (out.changed) await writeLedger(cacheDir, "pi", out.records);
+	linkPiChildren(out.records);
 	return out.records;
 }
