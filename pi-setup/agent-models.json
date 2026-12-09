@@ -14,11 +14,11 @@
   },
   "agents": {
     "chad": { "model": "deepseek-flash", "thinking": "high" },
-    "delegate": { "model": "sonnet", "thinking": "high", "followMain": true },
-    "oracle": { "model": "sonnet", "thinking": "high", "followMain": true },
+    "delegate": { "model": "deepseek-flash", "thinking": "high", "followMain": true },
+    "oracle": { "model": "deepseek-flash", "thinking": "high", "followMain": true },
     "finder": { "model": "deepseek-flash", "thinking": "high" },
     "librarian": { "model": "deepseek-flash", "thinking": "high" },
-    "review_code": { "model": "sonnet", "thinking": "high", "followMain": true },
+    "review_code": { "model": "deepseek-flash", "thinking": "high", "followMain": true },
     "read_session": { "model": "deepseek-flash", "thinking": "high" },
     "read_web_page": { "model": "deepseek-flash", "thinking": "high" }
   }

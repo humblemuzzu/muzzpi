@@ -23,7 +23,7 @@ Before anything:
 
 3. Start every worker at once. As each one finishes, verify its work yourself (build, tests, the real behaviour), send fixes back with --resume until it is right, and merge it into the main branch. On a conflict, read both sides and keep the best work.
 
-4. When they are all merged, launch one review worker over everything, on the default model, unless the user said no review. In its task, ask for review_code with model sonnet and level deep. Then launch one build worker to fix every point, critical to low, with the review report in its task. Verify, then commit.
+4. When they are all merged, launch one review worker over everything, on the default model, unless the user said no review. In its task, ask for review_code at level deep, on its default model unless the user named one. Then launch one build worker to fix every point, critical to low, with the review report in its task. Verify, then commit.
 
 ## Rules
 

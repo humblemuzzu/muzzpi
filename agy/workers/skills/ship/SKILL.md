@@ -35,7 +35,7 @@ c. **Write every build task with:**
 
 d. **Verify and merge.** When the workers are done, verify their work yourself: build, tests and the real behaviour. Send fixes back to the same worker with --resume until it is right. Then merge every worktree into the main branch yourself. On a conflict, read both sides and keep the best work, not just the newest.
 
-e. **Review.** Launch one review worker on the whole phase, on the default model. In its task, name the change and what the phase is meant to do, ask for review_code with model sonnet and level deep unless the notes say otherwise, and ask for an ultra-detailed report: is the work entirely done, is anything missed, every critical-to-low issue, any AI slop left.
+e. **Review.** Launch one review worker on the whole phase, on the default model. In its task, name the change and what the phase is meant to do, ask for review_code at level deep (on its default model unless the notes name one), and ask for an ultra-detailed report: is the work entirely done, is anything missed, every critical-to-low issue, any AI slop left.
 
 f. **Fix.** Launch one build worker to fix every point of that review, critical to low, with the review report in its task.
 

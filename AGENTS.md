@@ -56,15 +56,15 @@ Write the one-line rule and delete whatever it supersedes.
 
 ```
 pi CLI (v1.8.0) — @earendil-works/pi-coding-agent
-  ├─ anthropic + anthropic-sub.ts     → Claude Max OAuth (/login)  [DEFAULT]
+  ├─ anthropic + anthropic-sub.ts     → Claude Max OAuth (/login)
   ├─ xai, openai-codex, kimi-coding   → /login (auth.json)
   ├─ openrouter                       → /login (auth.json)
-  ├─ deepseek                         → DEEPSEEK_API_KEY in ~/.zshrc
+  ├─ deepseek                         → DEEPSEEK_API_KEY in ~/.zshrc  [DEFAULT]
   ├─ river                            → RIVER_API_KEY in ~/.zshrc
   └─ ollama                           → the Ollama app via /local
 ```
 
-Default: `anthropic` / `claude-opus-5-5`, thinking `high`, theme gruvbox,
+Default: `deepseek` / `deepseek-flash`, thinking `high` (every sub-agent defaults to it too), theme gruvbox,
 `cacheWarming: "off"` (`prompt-cache` owns warming), `tuiMode: "fullscreen"`,
 `quietStartup: "header"` (`"regular"` restores normal scrollback), `markdown.mermaid: "final"`
 (`"streaming"` lexes the whole reply again every frame).

@@ -84,7 +84,7 @@ Task files and reports live in the repo's .scratch/workers/ folder. Keep .scratc
 
 - **Research:** one question or one clearly divided part per worker, with every detail of what to find. Run them in the main checkout, several in parallel. Verify the critical claims yourself.
 
-- **Review:** run it in the worktree or checkout that holds the change. The review worker itself stays on the default model: do not pass --model for it. Its task names the change (for example "the diff of branch X against main"), what it is meant to do, and the reviewer's model and level, such as "review_code with model sonnet, level deep". It reports a verdict and every finding, checked.
+- **Review:** run it in the worktree or checkout that holds the change. The review worker itself stays on the default model: do not pass --model for it. Its task names the change (for example "the diff of branch X against main"), what it is meant to do, and "review_code at level deep". Name a reviewer model only when the user gave one, such as "review_code with model opus, level deep". It reports a verdict and every finding, checked.
 
 ## If something goes wrong
 
