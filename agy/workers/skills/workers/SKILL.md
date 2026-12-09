@@ -1,6 +1,6 @@
 ---
 name: workers
-description: How to hand coding, research and review to pi workers (DeepSeek by default) with the pi-worker command, each coder in its own git worktree, then verify and merge. Use only when the user asks for workers or a pi worker, or runs /ship, /squad, /recon or /design. Never start workers on your own.
+description: Launch pi workers with the pi-worker command when the user asks for chads (research workers), delegates (build workers), a review or review_code, workers, pi workers or worker status, or runs /ship, /squad, /recon or /design. For these never use your own subagents. Never start workers on your own.
 ---
 
 # Workers
@@ -17,9 +17,34 @@ You are the manager. Workers do the heavy work: they read, code, test and review
 
 pi-worker adds the user's house rules (HOW TO WORK for build and review, HOW TO RESEARCH for research), the re-read passes and the report format to every worker on its own. Do not paste them into task files.
 
+## The user's words
+
+The user speaks the way they do in pi. Map their words to workers, never to your own subagents (invoke_subagent), which spend this session's quota:
+
+| They say | You run |
+|---|---|
+| chad, chads, "research this", "look into" | research workers |
+| delegate, delegates, "implement with delegates" | build workers, each in its own worktree |
+| review, review_code, "review this" | one review worker |
+| a number, such as "3 chads" or "2 delegates" | exactly that many workers, all at once |
+| "status of the workers", "what are they doing" | `pi-worker --status`, then tell them in plain words |
+
+Without one of these words or a slash command above, do the work yourself as usual.
+
 ## Models
 
-The default is DeepSeek Flash at high thinking. Use `--model NAME` when the user asks for another one: deepseek-pro, opus, sonnet, fable, haiku, glm-flash or river-flash. Opus, Sonnet, Fable and Haiku run on the user's Claude plan, the rest on pay-per-token APIs. `--thinking LEVEL` takes off, low, medium, high, xhigh or max. A small task costs about 5 to 10 US cents on DeepSeek Flash, double during DeepSeek's peak hours.
+The default is DeepSeek Flash at high thinking, for every role. Use `--model NAME` when the user names another:
+
+| They say | --model |
+|---|---|
+| deepseek pro | deepseek-pro |
+| opencode glm, GLM 5.3 via OpenCode | opencode-glm |
+| opencode deepseek flash, OpenCode flash | opencode-flash |
+| GLM via OpenRouter | glm-flash |
+| deepseek flash via River | river-flash |
+| opus, sonnet, fable, haiku | the same name (the user's Claude plan) |
+
+For any other model, find its id with `pi --list-models <part of the name>` and pass the full provider/model id. `--thinking LEVEL` takes off, low, medium, high, xhigh or max. A small task costs about 5 to 10 US cents on DeepSeek Flash, double during DeepSeek's peak hours.
 
 ## Working files
 
@@ -43,9 +68,11 @@ Task files and reports live in the repo's .scratch/workers/ folder. Keep .scratc
    `pi-worker -C ../<repo>-<branch> .scratch/workers/<branch>.md`
    Set WaitMsBeforeAsync to about 2000 and a notification timeout of about 1800 seconds. A worker takes 3 to 30 minutes. Do not poll and do not sleep: you are notified when it ends. Meanwhile do other work that does not overlap, or wait.
 
+5. **Tell the user what you started**, in one short list: each worker, its role, its model and what it is working on. Each worker prints its steps live, one line per step, so the user can watch it in /tasks. When they ask how the workers are doing, run `pi-worker --status`.
+
 ## When a worker finishes
 
-1. **Read its report**: the command's output ends with it, and it is saved as .scratch/workers/<branch>.report.md.
+1. **Read its report**: the command's output ends with it, after the line "=== worker report ===", and it is saved as .scratch/workers/<branch>.report.md. The step lines above it are for the user.
 
 2. **Check the work yourself.** Read the diff (`git -C ../<repo>-<branch> diff`), run the checks it claims, and try the real behaviour. Never merge on the report alone.
 
@@ -65,6 +92,8 @@ Task files and reports live in the repo's .scratch/workers/ folder. Keep .scratc
 
 - pi-worker refuses to start a second worker on a task file whose worker is still running. Wait for the notice.
 
-- After a compaction, .scratch/workers/*.worker.json show each worker's state, session and folder, and `git worktree list` shows the open worktrees.
+- After a compaction, `pi-worker --status` and .scratch/workers/*.worker.json show each worker's state, session and folder, and `git worktree list` shows the open worktrees.
 
-- The user can watch or take over any worker in pi: the last line of its output gives the command.
+- Stopping a worker's background command stops the worker and everything it started.
+
+- Once a worker has finished, the user can open it in pi to read or continue it: the last line of its output gives the command.
