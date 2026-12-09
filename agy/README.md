@@ -236,6 +236,17 @@ Also installs:
   writes the agreed plan to `PLAN.md` at the repo root, complete enough for
   another session to carry out, and copies it to the clipboard.
 
+## Colours
+
+`agy` has no custom colour schemes, and its seasonal and named ones paint
+their own fixed colours. The script sets `colorScheme` to `terminal`, which
+draws with your terminal's 16-colour palette, and the `agy` shell function
+gives its pane a gruvbox palette while `agy` runs (OSC 4) and hands the
+pane's own back when it exits (OSC 104). Your shells and other programs keep
+their colours; `agy` sits on your terminal's background and text colour.
+Works in Ghostty and the Herdr app; `/theme` still switches schemes for a
+session.
+
 ## Optional: pi workers and /ship, /squad, /recon, /design
 
 ```bash

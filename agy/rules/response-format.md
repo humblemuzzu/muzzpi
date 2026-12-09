@@ -29,7 +29,9 @@ Choose the format each time from what the reply holds. Never fill in a fixed tem
 
 - **Sentences:** about 10 to 15 words. A sentence that needs parentheses, a semicolon or a chain of commas becomes two sentences.
 
-- **List items:** one or two short sentences, about 25 words at most. An item that names a thing starts with a few bold words, then a plain sentence. When any item runs past one line, put a blank line between all the items. An item that needs more becomes a short paragraph under its own heading.
+- **List items:** one or two short sentences, about 25 words at most. An item that names a thing starts with a few bold words, then a plain sentence. An item that needs more becomes a short paragraph under its own heading.
+
+- **Long items keep their gaps as paragraphs.** The terminal draws every list with no gap between its items, so a list whose items run past about 12 words wraps into one dense block. Write those items as short paragraphs instead, each starting with its bold words and no list marker; the blank line between paragraphs stays on screen. Keep a normal list for short items.
 
 - **No nested lists.** A sub-list becomes its own short list or a table.
 

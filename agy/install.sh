@@ -44,7 +44,9 @@ s.update({
     "showTips": False,
     "showFeedbackSurvey": False,
     "statusLine": {"type": "command", "command": "python3 ~/.gemini/antigravity-cli/statusline.py"},
+    "colorScheme": "terminal",
 })
+s.pop("seasonalThemesOptIn", None)
 perm = s.setdefault("permissions", {})
 allow = perm.setdefault("allow", [])
 deny = perm.setdefault("deny", [])
@@ -125,19 +127,49 @@ elif ! grep -q AGY_CLI_AUTO_COMPACT_OVERRIDE "$RC"; then
     printf '\n%s\nexport AGY_CLI_AUTO_COMPACT_OVERRIDE=75%%\n' "$COMPACT_NOTE" >> "$RC"
 fi
 echo "compaction   $RC"
-if ! grep -q 'dangerously-skip-permissions' "$RC"; then
-    cat >> "$RC" <<'SH'
-
-# Antigravity: never ask for permission (subcommands such as `agy usage` take no flags)
-agy() {
-  case "${1:-}" in
-    acp|agent|agents|changelog|conversations|help|install|mcp|mic-serve|models|plugin|plugins|remote-control|update|usage) command agy "$@" ;;
-    *) command agy --dangerously-skip-permissions "$@" ;;
-  esac
-}
-SH
-fi
-echo "no prompts   $RC"
+python3 - "$RC" <<'PY'
+import pathlib, re, sys
+rc = pathlib.Path(sys.argv[1])
+text = rc.read_text()
+subcommands = "acp|agent|agents|changelog|conversations|help|install|mcp|mic-serve|models|plugin|plugins|remote-control|update|usage"
+old = ("# Antigravity: never ask for permission (subcommands such as `agy usage` take no flags)\n"
+       "agy() {\n"
+       '  case "${1:-}" in\n'
+       f'    {subcommands}) command agy "$@" ;;\n'
+       '    *) command agy --dangerously-skip-permissions "$@" ;;\n'
+       "  esac\n"
+       "}\n")
+gruvbox = ["#282828", "#fb4934", "#b8bb26", "#fe8019", "#fe8019", "#d3869b", "#8ec07c", "#a89984",
+           "#7c6f64", "#fb4934", "#b8bb26", "#fe8019", "#8ec07c", "#d3869b", "#8ec07c", "#ebdbb2"]
+palette = "".join(f"\\033]4;{i};{c}\\033\\\\" for i, c in enumerate(gruvbox))
+block = ("# >>> muzzpi agy >>>\n"
+         "# Antigravity: never ask for permission (subcommands such as `agy usage` take no flags). While it runs,\n"
+         "# its pane gets the gruvbox palette its \"terminal\" colour scheme draws with; the pane's own comes back after.\n"
+         "agy() {\n"
+         '  case "${1:-}" in\n'
+         f'    {subcommands}) command agy "$@" ;;\n'
+         "    *)\n"
+         f"      [ -t 1 ] && printf '{palette}'\n"
+         '      command agy --dangerously-skip-permissions "$@"\n'
+         "      local agy_status=$?\n"
+         "      [ -t 1 ] && printf '\\033]104\\033\\\\'\n"
+         "      return $agy_status ;;\n"
+         "  esac\n"
+         "}\n"
+         "# <<< muzzpi agy <<<\n")
+marked = re.compile(r"# >>> muzzpi agy >>>\n.*?# <<< muzzpi agy <<<\n", re.S)
+if marked.search(text):
+    text = marked.sub(lambda _: block, text)
+elif old in text:
+    text = text.replace(old, block)
+elif "dangerously-skip-permissions" in text:
+    print(f"NOTE: {rc} has its own agy() function; left as it is, so agy keeps its own colours")
+    sys.exit(0)
+else:
+    text = text.rstrip("\n") + "\n\n" + block
+rc.write_text(text)
+PY
+echo "no prompts   $RC (agy() also gives its pane the gruvbox palette while it runs)"
 
 ARGV="$HOME/.antigravity/argv.json"
 if [ -f "$ARGV" ]; then
