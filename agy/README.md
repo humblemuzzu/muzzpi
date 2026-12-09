@@ -3,8 +3,8 @@
 A setup for Google's [Antigravity CLI](https://antigravity.google/product/antigravity-cli)
 (`agy`): it stops asking permission for everything, shows your quota and
 context under the prompt, lets a conversation fill 786k tokens before it
-compacts, reads every web page through [crawlapi](https://crawlapi.dev), and
-turns off every piece of telemetry that has a switch.
+compacts, reads every web page with the [crawlapi](https://crawlapi.dev) `crawl` CLI, keeps
+its replies readable, and turns off every piece of telemetry that has a switch.
 
 ```
   Neon High · accept-edits                          ctx 12% of 1M · 5h 90% · week 86% · main
@@ -31,9 +31,11 @@ Then, by hand:
    account, not a file, so the script cannot change it.
 4. **If the script printed a NOTE about ask rules:** open `/permissions` and
    delete them from the **Ask** tab. An ask rule beats every allow rule.
-5. **Sign in to crawlapi:** open `agy`, type `/mcp`, pick `crawlapi` and sign
-   in once in the browser (a [crawlapi](https://app.crawlapi.dev) account with
-   credits). Until then `agy` cannot read web pages; see below.
+5. **Install and sign in to the crawl CLI:** follow
+   [docs.crawlapi.dev/cli](https://docs.crawlapi.dev/cli), then run
+   `crawl login` once (a [crawlapi](https://app.crawlapi.dev) account with
+   credits). `crawl doctor` checks it. Until then `agy` cannot read web pages;
+   see below.
 
 The script merges into your existing settings (your model, theme and trusted
 folders stay), backs the old file up as `settings.json.bak-<date>`, and is
@@ -145,27 +147,45 @@ One line under the prompt. Plain text; colour only when something needs you:
   red under 5%, and then shows how long until it resets.
 - On a narrow pane it drops the least useful parts first.
 
-## Web pages through crawlapi
+## Web pages through the crawl CLI
 
-The script makes [crawlapi](https://docs.crawlapi.dev/mcp)'s hosted MCP server
-the only way `agy` reads a public page, in place of its own `read_url_content`:
+The script makes [crawlapi](https://docs.crawlapi.dev/cli)'s `crawl` command
+the only way `agy` reads a public page, in place of its own `read_url_content`.
+The CLI keeps its own sign-in, so nothing has to reconnect in `agy` (its MCP
+sign-in did not last between sessions).
 
 | File | What it holds |
 |---|---|
-| `~/.gemini/config/mcp_config.json` | `crawlapi` at `https://mcp.crawlapi.dev/mcp`, its three tools loaded eagerly so the model calls `mcp_crawlapi_scrape`, `mcp_crawlapi_site` and `mcp_crawlapi_account` directly, 300 s per call |
-| `~/.gemini/config/rules/web-reading.md` | an always-on rule: which crawlapi tool for which job, what each failure means, and that `curl` stays for localhost, JSON APIs, headers and downloads |
+| `~/.gemini/config/rules/web-reading.md` | an always-on rule: which `crawl` command for which job (one page, page data as JSON, a YouTube transcript, a URL list, a docs site), long pages saved to a file and read from there, what each exit code means, and that `curl` stays for localhost, JSON APIs, headers and downloads |
 | `settings.json` deny rule `read_url(*)` | `read_url_content` is refused, so the model cannot drift back to it |
 
-`scrape` reads one page or document (PDF, Office, EPUB, CSV, JSON, feeds, X
-posts with their replies, YouTube videos) as markdown or structured JSON;
-long pages come in 48 KB windows that continue with `offset`. `site` crawls
-one host within the page and credit limits you give it. `search_web` still
-finds pages. Sign-in is OAuth in the browser, so no key sits in a file; the
-token lives in `agy`'s own store.
+The script also removes an old `crawlapi` entry from
+`~/.gemini/config/mcp_config.json` (backed up first). `search_web` still finds
+pages.
 
-To undo it: delete the `crawlapi` entry from `mcp_config.json`, delete
-`web-reading.md`, and move `read_url(*)` from **Deny** to **Allow** in
-`/permissions`.
+To undo it: delete `web-reading.md` and move `read_url(*)` from **Deny** to
+**Allow** in `/permissions`.
+
+## Readable replies
+
+`agy`'s built-in prompt tells the model to link every file and code symbol and
+to put names, paths and numbers in backticks, so a long reply turns into a wall
+of highlighted chips and nested bullets. A rule in your GEMINI.md fades as a
+conversation grows: after you ask for plainer replies, the next one is clean and
+the ones after drift back.
+
+| File | What it does |
+|---|---|
+| `~/.gemini/config/rules/response-format.md` | an always-on rule that overrides the built-in formatting: the shape follows the content (plain sentences for a simple answer, headings, short lists and tables only where they help), short sentences, blank lines, no nested lists, no file links, backticks only for commands you type |
+| `~/.gemini/config/rules/where-answers-go.md` | reports, plans, research and walkthroughs come back in the chat, never as artifacts in `agy`'s brain folder; a markdown file only when you ask for one, written inside the project (its docs folder unless you name another place), with the full answer still in the chat |
+| `~/.gemini/config/hooks/response-format.py` + an entry in `hooks.json` | a `PreInvocation` hook that repeats a one-paragraph reminder of both rules at the start of every turn (and every 20th model call in a long turn), so they do not fade |
+
+`agy`'s built-in prompt says to put extensive reports in artifacts and then
+not to repeat them in the reply, only point to them; the second rule overrides
+that.
+
+To undo it: delete the three files and the `response-format` entry in
+`hooks.json`.
 
 ## Telemetry
 
@@ -215,6 +235,31 @@ Also installs:
 - `skills/handoff/` → `~/.gemini/config/skills/handoff/`: type `/handoff` and it
   writes the agreed plan to `PLAN.md` at the repo root, complete enough for
   another session to carry out, and copies it to the clipboard.
+
+## Optional: pi workers and /ship, /squad, /recon, /design
+
+```bash
+bash muzzpi/agy/install.sh --with-workers
+```
+
+Needs [pi](https://github.com/earendil-works/pi) with a DeepSeek key (or any
+model pi can reach). `agy` becomes the manager: it plans, writes each worker a
+detailed task, checks their work and merges it. The workers are pi agents, so
+their reading and coding spend no Antigravity quota. Google's terms allow this:
+`agy` only runs a command, the same as `git` or `crawl`.
+
+| File | What it does |
+|---|---|
+| `~/.local/bin/pi-worker` | runs one pi worker on a task file and prints its report: `build` writes code in a git worktree, `research` and `review` are read-only (review runs pi's `review_code`). DeepSeek Flash by default, `--model opus` and the rest from `~/.pi/agent/agent-models.json`; `--resume` sends the same worker a follow-up |
+| `~/.gemini/config/workers/roles/` | what each role is told: work only in its worktree, re-read its whole diff three to five times, and the report it returns |
+| `~/.gemini/config/skills/workers` | how `agy` runs workers: worktrees, task files in `.scratch/workers/`, background launch, checking, merging |
+| `~/.gemini/config/skills/ship`, `squad`, `recon`, `design` | `/ship` builds a plan phase by phase, `/squad` runs separate tasks at once, `/recon` researches and comes back with a plan, `/design` designs with the design-taste skill |
+
+Every worker also gets the HOW TO WORK or HOW TO RESEARCH part of
+`~/.pi/agent/prompts/house.md`. Each run leaves its task, report, log and a
+`.worker.json` (session, model, cost) in `.scratch/workers/`, kept out of git
+through `.git/info/exclude`. Open any worker in pi with the `pi --session`
+command printed at the end of its report.
 
 ## Before you run it
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Antigravity CLI (agy): no permission prompts, a status line, telemetry off, compaction at 786k, web pages through crawlapi.
-#   bash agy/install.sh                the settings, the status line, telemetry off, compaction at 786k, crawlapi
+# Antigravity CLI (agy): no permission prompts, a status line, telemetry off, compaction at 786k, web pages through the crawl CLI, readable replies.
+#   bash agy/install.sh                the settings, the status line, telemetry off, compaction at 786k, the web rule, the reply format
 #   bash agy/install.sh --with-rules   also the working rules and the /handoff skill
+#   bash agy/install.sh --with-workers also pi-worker and the /workers, /ship, /squad, /recon, /design skills (needs pi)
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -9,12 +10,15 @@ D="$HOME/.gemini/antigravity-cli"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
 with_rules=0
-case "${1:-}" in
-    "") ;;
-    --with-rules) with_rules=1 ;;
-    -h|--help) sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) echo "unknown option: $1" >&2; exit 1 ;;
-esac
+with_workers=0
+for arg in "$@"; do
+    case "$arg" in
+        --with-rules) with_rules=1 ;;
+        --with-workers) with_workers=1 ;;
+        -h|--help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "unknown option: $arg" >&2; exit 1 ;;
+    esac
+done
 
 command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 1; }
 command -v agy >/dev/null || echo "note: agy is not on PATH yet; install it from https://antigravity.google/cli"
@@ -64,23 +68,40 @@ echo "status line  $D/statusline.py"
 
 MCP="$HOME/.gemini/config/mcp_config.json"
 mkdir -p "$HOME/.gemini/config/rules"
-[ -s "$MCP" ] && cp "$MCP" "$MCP.bak-$STAMP"
-python3 - "$MCP" <<'PY'
-import json, os, pathlib, sys
+if [ -s "$MCP" ] && grep -q '"crawlapi"' "$MCP"; then
+    cp "$MCP" "$MCP.bak-$STAMP"
+    python3 - "$MCP" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+cfg = json.loads(p.read_text())
+cfg.get("mcpServers", {}).pop("crawlapi", None)
+p.write_text(json.dumps(cfg, indent=2) + "\n")
+PY
+    echo "crawlapi MCP removed from $MCP (pages are read with the crawl CLI)"
+fi
+cp "$HERE/rules/web-reading.md" "$HOME/.gemini/config/rules/web-reading.md"
+echo "web rule     ~/.gemini/config/rules/web-reading.md"
+command -v crawl >/dev/null || echo "note: the crawl CLI is not on PATH; install it from https://docs.crawlapi.dev/cli, then run: crawl login"
+
+cp "$HERE/rules/response-format.md" "$HOME/.gemini/config/rules/response-format.md"
+cp "$HERE/rules/where-answers-go.md" "$HOME/.gemini/config/rules/where-answers-go.md"
+mkdir -p "$HOME/.gemini/config/hooks"
+cp "$HERE/hooks/response-format.py" "$HOME/.gemini/config/hooks/response-format.py"
+HOOKS="$HOME/.gemini/config/hooks.json"
+[ -s "$HOOKS" ] && cp "$HOOKS" "$HOOKS.bak-$STAMP"
+python3 - "$HOOKS" <<'PY'
+import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
 text = p.read_text() if p.exists() else ""
 cfg = json.loads(text) if text.strip() else {}
-cfg.setdefault("mcpServers", {})["crawlapi"] = {
-    "serverUrl": "https://mcp.crawlapi.dev/mcp",
-    "timeoutSeconds": 300,
-    "tools": {name: {"eager": True} for name in ("scrape", "site", "account")},
+cfg["response-format"] = {
+    "PreInvocation": [
+        {"type": "command", "command": "python3 ~/.gemini/config/hooks/response-format.py", "timeout": 5}
+    ]
 }
 p.write_text(json.dumps(cfg, indent=2) + "\n")
-os.chmod(p, 0o600)
 PY
-cp "$HERE/rules/web-reading.md" "$HOME/.gemini/config/rules/web-reading.md"
-echo "crawlapi     $MCP (sign in once: agy → /mcp → crawlapi)"
-echo "web rule     ~/.gemini/config/rules/web-reading.md"
+echo "replies      ~/.gemini/config/rules/response-format.md, where-answers-go.md + hook in $HOOKS"
 
 case "${SHELL:-}" in
     */bash) RC="$HOME/.bashrc" ;;
@@ -140,10 +161,29 @@ if [ "$with_rules" = 1 ]; then
     echo "skill        ~/.gemini/config/skills/handoff"
 fi
 
+if [ "$with_workers" = 1 ]; then
+    W="$HOME/.gemini/config/workers"
+    mkdir -p "$W/roles" "$HOME/.local/bin"
+    cp "$HERE/workers/pi-worker" "$W/pi-worker"
+    chmod +x "$W/pi-worker"
+    cp "$HERE"/workers/roles/*.md "$W/roles/"
+    ln -sfn "$W/pi-worker" "$HOME/.local/bin/pi-worker"
+    for skill in "$HERE"/workers/skills/*/; do
+        name="$(basename "$skill")"
+        mkdir -p "$HOME/.gemini/config/skills/$name"
+        cp "$skill/SKILL.md" "$HOME/.gemini/config/skills/$name/SKILL.md"
+    done
+    echo "workers      ~/.local/bin/pi-worker -> $W/pi-worker"
+    echo "skills       /workers /ship /squad /recon /design in ~/.gemini/config/skills"
+    command -v pi >/dev/null || echo "note: pi is not on PATH; pi-worker needs it"
+    [ -f "$HOME/.pi/agent/prompts/house.md" ] || echo "note: ~/.pi/agent/prompts/house.md is missing; workers run without the house rules"
+    case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "note: add ~/.local/bin to PATH so agy finds pi-worker" ;; esac
+fi
+
 echo
 echo "Done. Open a new terminal, then:"
 echo "  agy -p \"/config\"            check the settings"
 echo "  agy → /config → telemetry   turn Enable Telemetry off if it says on"
-echo "  agy → /mcp → crawlapi      sign in once, in the browser; web pages are read through it"
+echo "  crawl doctor                checks the crawl CLI agy reads web pages with (crawl login if it is not signed in)"
 echo "  agy → /context             should say Auto-compact at 786.4k tokens on Gemini"
 echo "  python3 $HERE/usage-report.py   where your quota went, per day"

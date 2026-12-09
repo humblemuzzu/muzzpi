@@ -8,11 +8,13 @@ config in `ghostty/` (`./install.sh ghostty`), and two optional, separate herdr 
 `herdr/` (see its README): herdr in Ghostty (`herdr/in-ghostty/`, `./install.sh
 herdr-ghostty`, alias `herdr`) and the Herdr Mac app (`herdr/app/`, `./install.sh herdr-app`).
 They share no settings and neither installer touches the other's files; keep it that way. `agy/` (`./install.sh agy`)
-sets up Google's Antigravity CLI and shares nothing with `pi-setup/`: **never name pi or its tools in `agy/rules` or
-`agy/skills`**, and never make pi drive `agy` (Google suspends accounts for wrapping it). `opencode/`
-(`./install.sh opencode`) is likewise separate. Both make crawlapi's hosted MCP (OAuth, signed in per client) their only
-public page reader: agy denies `read_url(*)`, OpenCode denies `webfetch` by permission and by policy (its `explore`
-agent re-allows it after user rules). OpenCode's rule goes in `instructions`, never a global `AGENTS.md`, which would
+sets up Google's Antigravity CLI and shares nothing with `pi-setup/`: **`agy/rules` and `agy/skills` never name pi or
+its tools** (the base setup works without pi); everything that runs pi lives in `agy/workers/` (`--with-workers`). Never
+hand agy's OAuth to another tool or use agy as a raw model proxy (Antigravity terms §6); `agy -p` as a subagent is allowed. `opencode/`
+(`./install.sh opencode`) is likewise separate. agy reads public pages only with the `crawl` CLI (its MCP sign-in did
+not survive sessions) and denies `read_url(*)`; OpenCode uses crawlapi's hosted MCP (OAuth) and denies `webfetch` by
+permission and by policy (its `explore` agent re-allows it after user rules). agy's reply format is a rule plus a
+`PreInvocation` hook re-sent each turn: a rule alone fades in long conversations. OpenCode's rule goes in `instructions`, never a global `AGENTS.md`, which would
 stop it reading `~/.claude/CLAUDE.md`. README.md is the public pitch; keep its numbers true when the facts change.
 
 **herdr is opt-in: never wire it into `install.sh pi` or `ghostty`.**

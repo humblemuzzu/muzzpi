@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""pi-worker: run one pi agent on a task file and print its report.
+
+  pi-worker [-C DIR] [--role build|research|review] [--model NAME] [--thinking LEVEL] TASK.md
+  pi-worker --resume TASK.md MESSAGE.md
+  pi-worker --dry-run ...     print the pi command instead of running it
+
+Next to TASK.md it writes TASK.report.md (follow-ups: TASK.followup-N.report.md),
+TASK.worker.json (session, role, model, folder, state, cost) and TASK.log (pi's stderr).
+"""
+import argparse
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+ROLES = ("build", "research", "review")
+HOUSE_PART = {"build": "HOW TO WORK", "research": "HOW TO RESEARCH", "review": "HOW TO WORK"}
+WRITE_TOOLS = "edit,write,commit,undo_edit,redo_edit,delegate"
+DEFAULT_MODEL = "deepseek-flash"
+DEFAULT_THINKING = "high"
+THINKING = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+DROP_ENV = ("PI_SUBAGENT_TOOLS", "PI_SUBAGENT_ID", "PI_BASH_READ_ONLY")
+
+AGENT_DIR = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent")
+ROLE_DIR = Path(os.path.realpath(__file__)).parent / "roles"
+
+
+def fail(message: str, code: int = 2) -> None:
+    print(f"pi-worker: {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def resolve_model(name: str) -> str:
+    if "/" in name:
+        return name
+    try:
+        models = json.loads((AGENT_DIR / "agent-models.json").read_text())["models"]
+    except (OSError, ValueError, KeyError) as e:
+        fail(f"cannot read {AGENT_DIR / 'agent-models.json'} to resolve '{name}': {e}")
+    entry = models.get(name)
+    if not entry or entry.get("id", "").startswith("$"):
+        names = ", ".join(n for n, m in models.items() if not m.get("id", "").startswith("$"))
+        fail(f"unknown model '{name}'. Use one of: {names}, or a provider/model id.")
+    return entry["id"]
+
+
+def house_part(title: str) -> str:
+    house = AGENT_DIR / "prompts" / "house.md"
+    try:
+        text = house.read_text()
+    except OSError:
+        print(f"pi-worker: warning: {house} not found, running without the house rules", file=sys.stderr)
+        return ""
+    start = text.find(title + ".")
+    if start < 0:
+        print(f"pi-worker: warning: no '{title}.' section in {house}", file=sys.stderr)
+        return ""
+    end = text.find("\nHOW TO ", start + len(title))
+    return text[start:end if end > 0 else len(text)].strip()
+
+
+def paths(task: Path) -> dict:
+    stem = task.with_suffix("")
+    return {"meta": Path(f"{stem}.worker.json"), "rules": Path(f"{stem}.worker-rules.md"),
+            "log": Path(f"{stem}.log"), "report": Path(f"{stem}.report.md")}
+
+
+def alive(pid) -> bool:
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def session_usage(session_id: str):
+    files = list((AGENT_DIR / "sessions").glob(f"*/*{session_id}.jsonl"))
+    if not files:
+        return None
+    calls, cost = 0, 0.0
+    with files[0].open() as f:
+        for line in f:
+            try:
+                message = json.loads(line).get("message") or {}
+            except ValueError:
+                continue
+            usage = message.get("usage") if message.get("role") == "assistant" else None
+            if usage:
+                calls += 1
+                total = usage.get("cost") or {}
+                cost += total.get("total", 0) if isinstance(total, dict) else 0
+    return {"calls": calls, "cost_usd": round(cost, 4)}
+
+
+def build_command(meta: dict, rules: Path, message: str) -> list:
+    command = ["pi", "-p", "--model", meta["model"], "--thinking", meta["thinking"],
+               "--session-id", meta["session"], "--name", f"worker {meta['role']}: {meta['task_name']}",
+               "--append-system-prompt", str(rules)]
+    command += ["--exclude-tools", WRITE_TOOLS if meta["role"] != "build" else "delegate"]
+    return command + ["--", message]
+
+
+def worker_env(role: str) -> dict:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HERDR_") and k not in DROP_ENV}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if role != "build":
+        env["PI_BASH_READ_ONLY"] = "1"
+    return env
+
+
+def run(meta: dict, meta_path: Path, rules: Path, log: Path, report: Path, message: str, dry: bool) -> int:
+    command = build_command(meta, rules, message)
+    env = worker_env(meta["role"])
+    if dry:
+        shown = command[:-1] + [f"<{len(message)} characters of task text>"]
+        print(f"cd {shlex.quote(meta['cwd'])} && " + " ".join(shlex.quote(c) for c in shown))
+        if meta["role"] != "build":
+            print("env: PI_BASH_READ_ONLY=1")
+        return 0
+    if not Path(meta["cwd"]).is_dir():
+        fail(f"the worker's folder {meta['cwd']} no longer exists")
+    meta.update(state="running", pid=os.getpid(), started=time.strftime("%Y-%m-%dT%H:%M:%S"))
+    meta_path.write_text(json.dumps(meta, indent=2) + "\n")
+    began = time.time()
+    print(f"pi-worker: {meta['role']} worker on {meta['model']} ({meta['thinking']}) in {meta['cwd']}, session {meta['session']}",
+          file=sys.stderr, flush=True)
+    with report.open("w") as out, log.open("a") as err:
+        code = subprocess.run(command, cwd=meta["cwd"], env=env, stdout=out, stderr=err).returncode
+    seconds = int(time.time() - began)
+    usage = session_usage(meta["session"])
+    meta.update(state="done" if code == 0 else "failed", exit=code, seconds=seconds, pid=None,
+                finished=time.strftime("%Y-%m-%dT%H:%M:%S"), usage=usage)
+    meta_path.write_text(json.dumps(meta, indent=2) + "\n")
+
+    text = report.read_text().rstrip()
+    if not text:
+        tail = log.read_text().strip().splitlines()[-15:]
+        text = "The worker produced no report. Last lines of its log:\n\n" + "\n".join(tail)
+    cost = f", ${usage['cost_usd']:.3f} over {usage['calls']} model calls" if usage else ""
+    task_arg = shlex.quote(meta["task"])
+    print(text)
+    print(f"\n---\nworker {meta['state']} (exit {code}) after {seconds // 60}m{seconds % 60:02d}s{cost}")
+    print(f"report: {report}")
+    print(f"follow up: pi-worker --resume {task_arg} <message.md>")
+    print(f"watch or take over in pi: cd {shlex.quote(meta['cwd'])} && pi --session {meta['session']}")
+    return code
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="pi-worker", description="Run one pi agent on a task file and print its report.")
+    ap.add_argument("task", type=Path, help="markdown file with the full task")
+    ap.add_argument("message", type=Path, nargs="?", help="with --resume: markdown file with the follow-up")
+    ap.add_argument("--role", choices=ROLES, default="build",
+                    help="build: writes code (default); research: read-only; review: runs review_code, read-only")
+    ap.add_argument("--model", default=DEFAULT_MODEL, help=f"agent-models.json name or provider/model id (default {DEFAULT_MODEL})")
+    ap.add_argument("--thinking", choices=THINKING, default=DEFAULT_THINKING)
+    ap.add_argument("-C", dest="cwd", type=Path, help="run in this folder instead of the current one")
+    ap.add_argument("--resume", action="store_true", help="send MESSAGE to the worker that ran TASK")
+    ap.add_argument("--dry-run", action="store_true", help="print the pi command and exit")
+    args = ap.parse_args()
+
+    task = args.task.resolve()
+    if not task.is_file():
+        fail(f"no task file: {args.task}")
+    p = paths(task)
+    previous = json.loads(p["meta"].read_text()) if p["meta"].is_file() else None
+    if previous and previous.get("state") == "running" and alive(previous.get("pid")) and not args.dry_run:
+        fail(f"a worker for {task.name} is still running (pid {previous['pid']}); wait for it to finish", 3)
+
+    if args.resume:
+        if not args.message or not args.message.is_file():
+            fail("--resume needs TASK.md and a MESSAGE.md file")
+        if not previous or not p["rules"].is_file():
+            fail(f"no earlier worker for {task.name}: run it once without --resume first")
+        n = len(list(task.parent.glob(f"{task.stem}.followup-*.report.md"))) + 1
+        report = Path(f"{task.with_suffix('')}.followup-{n}.report.md")
+        return run(previous, p["meta"], p["rules"], p["log"], report, args.message.read_text(), args.dry_run)
+
+    if args.message:
+        fail("a second file is only read with --resume")
+    cwd = (args.cwd or Path.cwd()).resolve()
+    if not cwd.is_dir():
+        fail(f"no such folder: {cwd}")
+    role_file = ROLE_DIR / f"{args.role}.md"
+    if not role_file.is_file():
+        fail(f"missing role prompt {role_file}")
+    meta = {"task": str(task), "task_name": re.sub(r"\s+", " ", task.stem), "role": args.role,
+            "model": resolve_model(args.model), "thinking": args.thinking, "cwd": str(cwd),
+            "session": str(uuid.uuid4())}
+    if not args.dry_run:
+        rules = role_file.read_text().strip() + "\n\n" + house_part(HOUSE_PART[args.role])
+        p["rules"].write_text(rules.strip() + "\n")
+        p["log"].write_text("")
+    return run(meta, p["meta"], p["rules"], p["log"], p["report"], task.read_text(), args.dry_run)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

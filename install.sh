@@ -4,7 +4,7 @@
 #   ./install.sh ghostty          themes, fonts and switchers → Ghostty
 #   ./install.sh herdr-ghostty    optional: herdr inside Ghostty, driven by ⌘ keys (herdr/README.md)
 #   ./install.sh herdr-app        optional: the Herdr Mac app, set up on its own (herdr/README.md)
-#   ./install.sh agy              optional: Antigravity CLI settings, status line, telemetry off, crawlapi (agy/README.md)
+#   ./install.sh agy              optional: Antigravity CLI settings, status line, telemetry off, crawl CLI (agy/README.md)
 #   ./install.sh opencode         optional: OpenCode reads web pages through crawlapi, webfetch off (opencode/README.md)
 set -euo pipefail
 
