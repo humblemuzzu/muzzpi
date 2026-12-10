@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { refreshModelCatalogs } from "../model-catalog-refresh.js";
-import { getDistinctModelName, getModelSelectorSearchText } from "../model-search.js";
+import { getDistinctModelName, getModelSearchPenalty, getModelSelectorSearchText } from "../model-search.js";
 import { theme } from "../theme/theme.js";
 import { DynamicBorder } from "./dynamic-border.js";
 import { keyDisplayText, keyHint } from "./keybinding-hints.js";
@@ -287,8 +287,8 @@ export class ModelSelectorComponent extends Container {
         if (query) {
             const filtered = fuzzyFilter(this.activeModels, query, (item) => {
                 const defaultText = this.isDefaultModel(item.model) ? " default" : "";
-                return `${getModelSelectorSearchText({ id: item.id, provider: item.provider, name: item.model.name })}${defaultText}`;
-            });
+                return `${getModelSelectorSearchText(item.model)}${defaultText}`;
+            }, (item) => getModelSearchPenalty(item.model));
             if (this.isDefaultSearch(query)) {
                 const defaultItems = this.activeModels.filter((item) => this.isDefaultModel(item.model));
                 const defaultKeys = new Set(defaultItems.map((item) => `${item.provider}\0${item.id}`));
@@ -334,8 +334,9 @@ export class ModelSelectorComponent extends Container {
             const modelText = isSelected ? theme.fg("accent", item.id) : item.id;
             const name = getDistinctModelName({ id: item.id, name: item.model.name });
             const nameText = name ? theme.fg("muted", ` (${name})`) : "";
+            const labelText = item.model.label ? theme.fg("muted", ` · ${item.model.label}`) : "";
             const providerBadge = theme.fg("muted", `[${item.provider}]`);
-            const line = `${cursor}${currentMarker}${modelText}${nameText} ${providerBadge}${defaultBadge}`;
+            const line = `${cursor}${currentMarker}${modelText}${nameText}${labelText} ${providerBadge}${defaultBadge}`;
             this.listContainer.addChild(new Text(line, 0, 0));
         }
         // Add scroll indicator if needed

@@ -31,9 +31,9 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const UPSTREAM = {
-	tag: "v1.3.0",
+	tag: "v1.9.0",
 	recipe: "scripts/build-coding-agent-bundle.mjs",
-	recipeSha256: "bb8134c84faa8b0e7d9f7af9e127b33dc09c79243ecee666e526ff43961f2335",
+	recipeSha256: "9d0942a59faa3e63e9ac0c27bab47758c00dae504779d50a8db2420413e7b722",
 	esbuild: "0.28.2",
 };
 const PI_PACKAGE = "@earendil-works/pi-coding-agent";
@@ -293,6 +293,7 @@ async function runRecipe(esbuild, repoRoot, bundleDir, finalDir) {
 		anthropic: join(aiDistDir, "auth", "oauth", "anthropic.js"),
 		"bedrock-converse-stream": join(aiDistDir, "api", "bedrock-converse-stream.js"),
 		"github-copilot": join(aiDistDir, "auth", "oauth", "github-copilot.js"),
+		"google-ai-ultra": join(aiDistDir, "auth", "oauth", "google-ai-ultra.js"),
 		"image-resize-worker": join(codingAgentDistDir, "utils", "image-resize-worker.js"),
 		"kimi-coding": join(aiDistDir, "auth", "oauth", "kimi-coding.js"),
 		meta: join(aiDistDir, "auth", "oauth", "meta.js"),

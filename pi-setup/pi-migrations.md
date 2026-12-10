@@ -12,6 +12,40 @@ file would have silently reverted an upstream feature or fix.
 
 ---
 
+## 1.9.0 (2026-12-10) — from 1.8.0, three core patches, one speed sha and the bundle recipe re-derived
+
+**Patch drift (registry tarballs, stock 1.8.0 vs 1.9.0):** four core patch files identical. `keybindings.js` (an
+invalid `keybindings.json` now warns) and `model-selector.js` (model `label`, rank penalty in search) merged clean, our
+hunks byte-identical. `mcp-index.js` conflicted in `reachesServer`: codemode's `getScriptReach` now joins dotted
+chains, so `tools.mcp__crawlapi__site(` reaches as the one word `tools__mcp__crawlapi__site`. Our old prefix match
+then never started the server (every codemode MCP call would fail); upstream's `comparable().includes()` starts
+`cloudflare` for `cloudflare_docs`. Now whole `__` segments compared without case or punctuation. pi-tui changed only
+`fuzzy.js` (width patch as is); `tool-row-result`'s anchor is still unique, new sha only.
+
+**Bundle recipe changed:** one lazy entry, the `google-ai-ultra` OAuth flow. Without it the builder refuses (exit 3)
+and pi stays on `dist/cli.js`. `UPSTREAM` is now v1.9.0; `bundle-fidelity` 87/93, the rest npm dependency drift.
+
+**Prompt:** request fields, the 38 tools, their schemas and cache markers identical; tool descriptions lose "resolves to
+a string", codemode's description 2472 → 1194 chars, a new `<codemode>` section (namespaces scripts can call;
+`inlineBudget` now 0, so `mpl_render`'s declaration is no longer inline). New: a server's first use in a session moves
+it from `mcp_servers` to `codemode` on the next prompt, one appended system message (~1.5 KB); measured on Claude the
+head stays byte-identical, models without `supportsMidConvoSystemMessages` (River, DeepSeek V4 Pro, GLM, OpenCode)
+fold it into the head. Idle disconnect does not flap it: tools are never unregistered. `api(...)` reaches every server,
+as `searchTools()` did.
+
+**Checked, nothing to do:** unchanged: `main.js`, `cli/args.js`, `modes/rpc/`, extension runner and loader,
+`system-prompt.js`, compaction, `cache-warmer.js`, bash/edit/write, pi-agent-core, pi-ai `anthropic-messages.js` and
+`openai-completions.js`. Fuzzy `--model` ranks first, but we pass exact ids. Catalog: every model we name unchanged
+but `openrouter/z-ai/glm-5.3-flash` (cheaper, same window); `opencode-go/hy3` and `hy4-preview` removed (out of
+`model-scopes.json`). Type check: the same 183 errors on both. Startup 326 → 307 ms.
+
+**Verified:** staged in `/tmp` first (verify 27/27, smoke, canary 4/4, payload diff, live codemode → lazy MCP call,
+finder via RPC, the section update over RPC on both versions, tests; in the staged run bash-jobs timed out only while
+two suites ran at once, 32/32 alone), then `update-pi.sh 1.9.0` (verify 27/27, smoke, canary 4/4), `install.sh pi`
+(verify 27/27, searchd selftest 1296 / 0 differed), tests 2,604 / 0 fail (as on 1.8.0), live write + edit + finder and
+a codemode → lazy MCP call. 1.8.0's bundle chunks restored with `cp -Rn` after each rebuild.
+Backup: `~/pi-update-backup-1.8.0-20261210-081014`.
+
 ## 1.8.0 (2026-12-04) — from 1.7.0, two core patches and two speed shas re-derived, the builder takes esbuild's `<runtime>`
 
 **Patch drift (registry tarballs, stock 1.7.0 vs 1.8.0):** five core patch files identical. `keybindings.js` (WSL

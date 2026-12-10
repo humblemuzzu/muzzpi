@@ -290,41 +290,52 @@ function orderKeybindingsConfig(config) {
 }
 function loadRawConfig(path) {
     if (!existsSync(path))
-        return undefined;
+        return {};
     try {
         const parsed = JSON.parse(stripBom(readFileSync(path, "utf-8")));
-        if (typeof parsed !== "object" || parsed === null)
-            return undefined;
-        return parsed;
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            return { error: "expected a JSON object" };
+        }
+        return { config: parsed };
     }
-    catch {
-        return undefined;
+    catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) };
     }
 }
 export class KeybindingsManager extends TuiKeybindingsManager {
     configPath;
-    constructor(userBindings = {}, configPath) {
+    loadError;
+    constructor(userBindings = {}, configPath, loadError) {
         super(KEYBINDINGS, userBindings);
         this.configPath = configPath;
+        this.loadError = loadError;
     }
     static create(agentDir = getAgentDir()) {
         const configPath = join(agentDir, "keybindings.json");
-        const userBindings = KeybindingsManager.loadFromFile(configPath);
-        return new KeybindingsManager(userBindings, configPath);
+        const { bindings, error } = KeybindingsManager.loadFromFile(configPath);
+        return new KeybindingsManager(bindings, configPath, error);
     }
     reload() {
         if (!this.configPath)
             return;
-        this.setUserBindings(KeybindingsManager.loadFromFile(this.configPath));
+        const { bindings, error } = KeybindingsManager.loadFromFile(this.configPath);
+        this.loadError = error;
+        this.setUserBindings(bindings);
+    }
+    /** Warning for a keybindings file that could not be used, or undefined when it loaded or does not exist. */
+    getLoadError() {
+        return this.loadError;
     }
     getEffectiveConfig() {
         return this.getResolvedBindings();
     }
     static loadFromFile(path) {
-        const rawConfig = loadRawConfig(path);
-        if (!rawConfig)
-            return {};
-        return toKeybindingsConfig(migrateKeybindingsConfig(rawConfig).config);
+        const { config, error } = loadRawConfig(path);
+        if (error)
+            return { bindings: {}, error: `Invalid keybindings file ${path}: ${error}` };
+        if (!config)
+            return { bindings: {} };
+        return { bindings: toKeybindingsConfig(migrateKeybindingsConfig(config).config) };
     }
 }
 //# sourceMappingURL=keybindings.js.map

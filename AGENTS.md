@@ -55,7 +55,7 @@ Write the one-line rule and delete whatever it supersedes.
 ## Providers and defaults
 
 ```
-pi CLI (v1.8.0) — @earendil-works/pi-coding-agent
+pi CLI (v1.9.0) — @earendil-works/pi-coding-agent
   ├─ anthropic + anthropic-sub.ts     → Claude Max OAuth (/login)
   ├─ xai, openai-codex, kimi-coding   → /login (auth.json)
   ├─ openrouter                       → /login (auth.json)
@@ -210,10 +210,13 @@ because the lockfile stores the links relative to the checkout.
 
 pi's built-in client reads `~/.pi/agent/mcp.json` (source: `pi-setup/mcp.json`).
 Tools are `mcp__<server>__<tool>`, called from codemode; the model learns the
-servers from the `<mcp_servers>` prompt section. **Every server needs a
-`description`**: without one its line changes when it connects. `mcp-index.js`
-makes connecting lazy: a server starts when a script names it, a discovery
-call or resource tool needs it, or `/mcp` runs; a failed one is retried on the
+servers from the `<mcp_servers>` prompt section, and a connected one from the `<codemode>`
+section instead: its first use in a session appends one section update to the next prompt
+(folded into the cached head on models without mid-conversation system messages).
+**Every server needs a `description`**: it is the line both sections show. `mcp-index.js`
+makes connecting lazy: a server starts when a script names it (whole `__` segments, any
+case, so `cloudflare_docs` never starts `cloudflare`), a discovery
+call (`api()` included) or resource tool needs it, or `/mcp` runs; a failed one is retried on the
 next call that needs it. Only `direct`-exposure servers connect at startup.
 Rarely used servers stay in the file with `"enabled": false`; `/mcp` turns one on.
 
