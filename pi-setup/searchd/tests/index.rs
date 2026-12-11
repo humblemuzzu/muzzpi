@@ -313,3 +313,58 @@ fn a_compacted_tree_still_answers_like_rg_and_keeps_its_record_links() {
 	};
 	assert_eq!(matches(out.0.as_bytes()), matches(&rg.stdout), "not what rg answers after a compaction");
 }
+
+/// Hitting the cap must not deadlock garbage collection: once deleted files
+/// leave a segment mostly dead, cleanup reclaims it and indexing resumes, both
+/// live and across a restart.
+#[test]
+fn deleting_files_at_the_cap_reclaims_dead_segments_and_resumes_indexing() {
+	let root = temp_root("cap-reclaim");
+	let mut seed = 0x517c_c1b7_2722_0a95u64;
+	write(&root, "old/dense.txt", &random_text(64 << 10, &mut seed));
+	let cap = (24 << 20) + 100_000;
+	let budget = || Budget { free_floor: 0, free_percent: 0, cap };
+
+	let e = engine(&root, 50_000, budget(), Duration::ZERO);
+	wait_for(&e, |e| e.status()["indexBlocked"] == "cap", "the dense segment to hit the cap");
+	assert_eq!(num(&e.status(), "segments"), 1);
+
+	write(&root, "new/keep.txt", b"unique_recovered_needle\n");
+	assert!(e.find(&root, "*").is_ok());
+	assert_eq!(num(&e.status(), "filesPending"), 1, "the new file must stay pending while at cap");
+
+	std::fs::remove_file(root.join("old/dense.txt")).unwrap();
+	assert!(e.find(&root, "*").is_ok());
+	wait_for(
+		&e,
+		|e| {
+			let st = e.status();
+			st["indexBlocked"].is_null() && num(&st, "filesPending") == 0 && num(&st, "indexedFiles") == 1
+		},
+		"dead segment to be reclaimed and pending file indexed",
+	);
+	let (out, _) = grep(&e, &root, "unique_recovered_needle").expect("answered");
+	assert!(out.contains("new/keep.txt"), "{out:?}");
+	drop(e);
+
+	// Same recovery on startup when files were deleted while the daemon was down.
+	let root2 = temp_root("cap-reclaim-restart");
+	write(&root2, "old/dense.txt", &random_text(64 << 10, &mut seed));
+	let first = engine(&root2, 50_000, budget(), Duration::ZERO);
+	wait_for(&first, |e| e.status()["indexBlocked"] == "cap", "the first run to hit the cap");
+	drop(first);
+
+	std::fs::remove_file(root2.join("old/dense.txt")).unwrap();
+	write(&root2, "new/after.txt", b"unique_restart_needle\n");
+	let second = engine(&root2, 50_000, budget(), Duration::ZERO);
+	wait_for(
+		&second,
+		|e| {
+			let st = e.status();
+			st["indexBlocked"].is_null() && num(&st, "filesPending") == 0 && num(&st, "indexedFiles") == 1
+		},
+		"dead segment from prior run to be reclaimed on startup",
+	);
+	let (out, _) = grep(&second, &root2, "unique_restart_needle").expect("answered");
+	assert!(out.contains("new/after.txt"), "{out:?}");
+}

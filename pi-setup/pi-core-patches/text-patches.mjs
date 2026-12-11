@@ -20,99 +20,14 @@ import { fileURLToPath } from "node:url";
 const MARK = "LOCAL PATCH (muzzpi)";
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
-const MARKDOWN_LEX = `// ${MARK}: a streaming text that only grew is lexed from its last three top-level blocks on (a "2." line can
-// split the paragraph two blocks above it); a text that is not streaming is always lexed in full, as stock.
-function tokensLength(tokens) {
-    let length = 0;
-    for (const token of tokens)
-        length += token.raw.length;
-    return length;
-}
-function lexAppended(previous, text) {
-    if (!previous?.resumable || !text.startsWith(previous.source))
-        return undefined;
-    const old = previous.tokens;
-    let keep = old.length;
-    for (let seen = 0; keep > 0 && seen < 3;) {
-        keep--;
-        if (old[keep].type !== "space")
-            seen++;
-    }
-    if (keep === 0)
-        return undefined;
-    let offset = 0;
-    for (let i = 0; i < keep; i++)
-        offset += old[i].raw.length;
-    const tail = markdownParser.lexer(text.slice(offset));
-    if (Object.keys(tail.links).length > 0)
-        return undefined;
-    const tokens = old.slice(0, keep);
-    for (const token of tail)
-        tokens.push(token);
-    tokens.links = tail.links;
-    return tokens;
-}
-`;
-
 export const PATCHES = [
-	{
-		id: "streaming-markdown",
-		what: "a streaming reply is lexed from its last blocks, not in full every frame",
-		test: "cd pi-setup/extensions/tools && bun test markdown-stream.test.ts",
-		package: "@earendil-works/pi-tui",
-		file: "dist/components/markdown.js",
-		stock: "8691c7a974a30df5df65c5763f4f4851a3b98002836246d319248ef3dae01c2e",
-		requires: { marked: "18.0.11" },
-		edits: [
-			["const markdownParser = new Marked();\n", `${MARKDOWN_LEX}const markdownParser = new Marked();\n`],
-			[
-				`        const cached = this.cachedTokens?.deref();
-        let tokens = cached?.source === normalizedText ? cached.tokens : undefined;
-        if (!tokens) {
-            tokens = markdownParser.lexer(normalizedText);
-            trimPartialClosingFences(tokens);
-            removeHtmlCommentBlocks(tokens);
-            this.cachedTokens = new WeakRef({ source: normalizedText, tokens });
-        }`,
-				`        const cached = this.cachedTokens?.deref();
-        const streaming = this.options.streaming?.() === true;
-        let tokens = cached?.source === normalizedText && (streaming || !cached.pieced) ? cached.tokens : undefined;
-        if (!tokens) {
-            const appended = streaming ? lexAppended(cached, normalizedText) : undefined;
-            tokens = appended ?? markdownParser.lexer(normalizedText);
-            trimPartialClosingFences(tokens);
-            removeHtmlCommentBlocks(tokens);
-            const resumable = Object.keys(tokens.links).length === 0 && tokensLength(tokens) === normalizedText.length;
-            this.cachedTokens = new WeakRef({ source: normalizedText, tokens, pieced: appended !== undefined, resumable });
-        }`,
-			],
-		],
-	},
-	{
-		id: "streaming-markdown",
-		what: "the reply being streamed tells its Markdown so",
-		test: "cd pi-setup/extensions/tools && bun test markdown-stream.test.ts",
-		package: "@earendil-works/pi-coding-agent",
-		file: "dist/modes/interactive/components/assistant-message.js",
-		stock: "e0eb20c46afce9bfe0294b2a4f8412312f2575c01344107f7a43ee4eccd71dd5",
-		edits: [
-			[
-				`                    transform: createMarkdownTransform("assistant", () => this.isStreaming, this.markdownTransformers, this.messageId, this.timestamp),\n`,
-				`                    transform: createMarkdownTransform("assistant", () => this.isStreaming, this.markdownTransformers, this.messageId, this.timestamp),\n                    streaming: () => this.isStreaming, // ${MARK}\n`,
-			],
-			[
-				`                        transform: createMarkdownTransform("assistant-thinking", () => this.isStreaming, this.markdownTransformers, this.messageId, this.timestamp),\n`,
-				`                        transform: createMarkdownTransform("assistant-thinking", () => this.isStreaming, this.markdownTransformers, this.messageId, this.timestamp),\n                        streaming: () => this.isStreaming, // ${MARK}\n`,
-			],
-		],
-	},
 	{
 		id: "tool-row-result",
 		what: "a finished tool row keeps only what it draws, not the up to 1 MiB of structuredContent",
-		test: "cd pi-setup/extensions/tools && bun test core-patches.test.ts",
+		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
 		package: "@earendil-works/pi-coding-agent",
 		file: "dist/modes/interactive/interactive-mode.js",
-		stock: "08503238206aad6f3a65a0d93b02954765ca371f5143cda9003e408dff172123",
+		stock: "4d578bbc878dfb5a4db45dd3e30c46257e6e823141e86167b95c610dd1c63d7e",
 		edits: [
 			[
 				"component.updateResult({ ...event.result, isError: event.isError, durationMs: event.durationMs });",

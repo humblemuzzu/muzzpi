@@ -16,6 +16,9 @@ export const CONTEXT_ENDPOINT = "https://api.context.dev/v1/web/search";
 
 const MAX_QUERY_CHARS = 500;
 const MAX_RESULTS = 100;
+const MAX_DOMAINS = 100;
+const MIN_DOMAIN_CHARS = 3;
+const MAX_TIMEOUT_MS = 300_000;
 
 const FRESHNESS: Record<Freshness, string> = {
 	day: "last_24_hours",
@@ -61,8 +64,10 @@ export function contextBody(call: ProviderCall): { body: Record<string, unknown>
 		query: clipWords(req.objective, MAX_QUERY_CHARS),
 		numResults: Math.min(req.maxResults, MAX_RESULTS),
 	};
-	if (req.includeDomains.length) body.includeDomains = req.includeDomains;
-	if (req.excludeDomains.length) body.excludeDomains = req.excludeDomains;
+	const includeDomains = req.includeDomains.filter((d) => d.length >= MIN_DOMAIN_CHARS).slice(0, MAX_DOMAINS);
+	const excludeDomains = req.excludeDomains.filter((d) => d.length >= MIN_DOMAIN_CHARS).slice(0, MAX_DOMAINS);
+	if (includeDomains.length) body.includeDomains = includeDomains;
+	if (excludeDomains.length) body.excludeDomains = excludeDomains;
 	if (req.freshness) body.freshness = FRESHNESS[req.freshness];
 	if (req.country) body.country = req.country;
 	if (req.languages.length) {
@@ -73,7 +78,7 @@ export function contextBody(call: ProviderCall): { body: Record<string, unknown>
 	}
 	const passageChars = PASSAGE_CHARS[req.mode];
 	if (passageChars) body.highlightsOptions = { enabled: true, maxCharacters: passageChars };
-	body.timeoutOpts = { milliseconds: Math.max(5000, call.timeoutMs - 1000), behavior: "return-partial" };
+	body.timeoutOpts = { milliseconds: Math.max(5000, Math.min(MAX_TIMEOUT_MS, call.timeoutMs - 1000)), behavior: "return-partial" };
 	return { body, notes };
 }
 

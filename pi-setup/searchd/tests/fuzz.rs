@@ -444,7 +444,7 @@ fn every_answer_is_the_one_rg_gives_while_the_tree_changes() {
 			let last = ops - each * (TREES_PER_MODE - 1);
 			for tree in 0..TREES_PER_MODE {
 				let ops = if tree + 1 == TREES_PER_MODE { last } else { each };
-				let seed = seed ^ (((i * TREES_PER_MODE + tree) as u64 + 1) * 0x9e37_79b9_7f4a_7c15);
+				let seed = seed ^ (((i * TREES_PER_MODE + tree) as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
 				handles.push(s.spawn(move || run_mode(mode, seed, ops)));
 			}
 		}

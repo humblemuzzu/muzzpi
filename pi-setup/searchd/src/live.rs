@@ -184,7 +184,16 @@ fn make_cookie_dir(dir: &Path) -> std::io::Result<()> {
 /// One stream on one root keeps its events in order, which `sync`'s cookie
 /// relies on (a stream over many paths delivered them out of order); these are
 /// left out of it instead. FSEvents takes at most eight.
-const NOISY: [&str; 7] = ["~/Library", "/private", "/Library", "/opt/homebrew", "~/.cache", "/usr", "/Applications"];
+const NOISY: [&str; 8] = [
+	"~/Library",
+	"/private",
+	"/Library",
+	"/opt/homebrew",
+	"~/.cache",
+	"~/.pi/agent/sessions",
+	"~/.pi/agent/sessions-sub",
+	"~/.gemini/antigravity-cli/brain",
+];
 
 fn quiet_paths(engine: &Engine, cookie: &Path) -> Vec<Vec<u8>> {
 	NOISY
@@ -256,8 +265,13 @@ impl Pacer {
 /// id it held, or 0.
 fn apply(engine: &Arc<Engine>, changes: Changes, pacer: &mut Pacer) -> u64 {
 	if changes.dropped {
-		eprintln!("searchd: the live feed dropped events; rebuilding");
-		engine.rebuild_in_background();
+		if engine.rebuild_in_background() {
+			if changes.drop_reason.is_empty() {
+				eprintln!("searchd: the live feed dropped events; rebuilding");
+			} else {
+				eprintln!("searchd: the live feed dropped events ({}); rebuilding", changes.drop_reason);
+			}
+		}
 		return changes.cookie;
 	}
 	let now = Instant::now();
@@ -350,7 +364,7 @@ mod tests {
 	}
 
 	fn changed(cookie: u64, dropped: bool) -> Changes {
-		Changes { relist: Vec::new(), rewalk: Vec::new(), cookie, batches: 1, dropped }
+		Changes { relist: Vec::new(), rewalk: Vec::new(), cookie, batches: 1, dropped, drop_reason: "" }
 	}
 
 	/// Threads of this process whose name starts with `prefix`. Counting every
@@ -504,7 +518,16 @@ mod tests {
 		let cookie = root.join(".searchd-live");
 		let quiet: Vec<PathBuf> =
 			quiet_paths(&e, &cookie).into_iter().map(|p| PathBuf::from(std::ffi::OsStr::from_bytes(&p))).collect();
-		assert_eq!(quiet, vec![home.join("Library"), home.join(".cache")]);
+		assert_eq!(
+			quiet,
+			vec![
+				home.join("Library"),
+				home.join(".cache"),
+				home.join(".pi/agent/sessions"),
+				home.join(".pi/agent/sessions-sub"),
+				home.join(".gemini/antigravity-cli/brain"),
+			]
+		);
 		let inside = home.join("Library/searchd-live");
 		let quiet = quiet_paths(&e, &inside);
 		assert!(!quiet.contains(&home.join("Library").as_os_str().as_bytes().to_vec()), "the cookie's folder must stay watched");

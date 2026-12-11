@@ -122,7 +122,7 @@ answer.
   to the app it was started from, so it lends no other app that app's folder
   access.
 - **Budgets it is held to**: under 0.2% CPU and 50 MB at idle, under 300 MB at
-  peak, and an index kept under a 1 GiB cap that never takes the volume below a
+  peak, and an index kept under a 4 GiB cap that never takes the volume below a
   5 GiB free-space floor.
 - **Removing it**: `~/.pi/agent/bin/searchd uninstall` stops the daemon and
   deletes its data dir and its binary.
@@ -193,9 +193,9 @@ Pick by what you need back:
 
 ## 04 · Web, GitHub, screen, history
 
-- **`web_search`** runs Claude's own web search on your plan first, then
-  Context.dev, DeepSeek and Parallel, and says which one answered and why the
-  others did not. **`read_web_page`** reads a page through
+- **`web_search`** runs Exa first (`lite` / `auto` / `deep` by mode), then
+  Context.dev and DeepSeek, and says which one answered and why the others did
+  not. **`read_web_page`** reads a page through
   [crawlapi](https://crawlapi.dev): rendered pages, PDFs, Office files, feeds, X
   posts with their replies and YouTube videos, as markdown or structured JSON. It
   can also ask a question about the page and get the answer from a child agent.
@@ -405,10 +405,10 @@ missing:
 
 | | turns on |
 |---|---|
-| `/login anthropic` in pi | Claude, the default model, and `web_search` (its own search runs on the plan) |
-| `DEEPSEEK_API_KEY` | cheap sub-agents (chad, finder, librarian, read_web_page), `read_session` and session names, which run on your main model without it; `/ysk` needs it |
+| `/login anthropic` in pi | Claude models on your plan |
+| `DEEPSEEK_API_KEY` | cheap sub-agents (chad, finder, librarian, read_web_page), `read_session`, session names, and `web_search`'s third fallback; `/ysk` needs it |
 | `RIVER_API_KEY` | DeepSeek V4.1 Flash via River, cheaper in DeepSeek's peak hours |
-| `CONTEXT_DEV_API_KEY`, `DEEPSEEK_API_KEY`, `PARALLEL_API_KEY` | `web_search`'s fallbacks, used when the Claude plan has no login; whichever are set, in that order |
+| `EXA_API_KEY`, `CONTEXT_DEV_API_KEY`, `DEEPSEEK_API_KEY` | `web_search` providers, tried in that order (whichever are set) |
 | `CRAWLAPI_API_KEY` ([get one at crawlapi.dev](https://app.crawlapi.dev/keys)) | `read_web_page` and the crawlapi MCP server (site crawls) |
 | `grok login` (Grok CLI, SuperGrok or X Premium+) | `x_search` |
 | `gh auth login` | the GitHub tools |

@@ -290,6 +290,10 @@ Run independent tool calls in parallel: when you know which files you'll need,
 read them all in one step instead of one at a time, and make edits to unrelated
 files together. Sequence calls only when one call's output determines the next.
 
+Search files with `rg` (`rg` for text, `rg --files` for listing), never
+recursive `grep -r` or `find`: `rg` respects `.gitignore` and skips
+`node_modules` and `.git`. Keep plain `grep` for filtering piped output.
+
 Check the skills list at the start of a task: if a skill matches, load it before
 doing the work yourself.
 

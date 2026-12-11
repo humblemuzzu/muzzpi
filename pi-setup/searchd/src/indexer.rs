@@ -37,7 +37,6 @@ fn pass<R: Send>(steady: bool, f: impl FnOnce() -> R + Send) -> R {
 
 pub fn run(engine: Arc<Engine>) {
 	let mut seen_generation = u64::MAX;
-	let mut indexed_since_merge = false;
 	let mut backoff = WRITE_BACKOFF;
 	// Files changed too recently to index: node -> the end of its quiet window.
 	let mut deferred: HashMap<u32, i64> = HashMap::new();
@@ -46,14 +45,6 @@ pub fn run(engine: Arc<Engine>) {
 	let mut take = TAKE;
 	let mut was_blocked = None;
 	loop {
-		let now_blocked = blocked(&engine);
-		if now_blocked != was_blocked {
-			match now_blocked {
-				Some(b) => eprintln!("searchd: indexing stopped: {} budget reached", b.name()),
-				None => eprintln!("searchd: indexing resumed"),
-			}
-			was_blocked = now_blocked;
-		}
 		let warm = engine.content_ready.load(Ordering::SeqCst);
 		set_qos(if warm { libc::qos_class_t::QOS_CLASS_BACKGROUND } else { libc::qos_class_t::QOS_CLASS_UTILITY });
 		let generation = match engine.tree_generation() {
@@ -66,6 +57,7 @@ pub fn run(engine: Arc<Engine>) {
 		if generation != seen_generation {
 			engine.content_ready.store(false, Ordering::SeqCst);
 			pass(warm, || relink(&engine));
+			pass(warm, || merge(&engine, false));
 			seed(&engine);
 			seen_generation = generation;
 			deferred.clear();
@@ -75,9 +67,16 @@ pub fn run(engine: Arc<Engine>) {
 			c.drop_damaged();
 		}
 		requeue_due(&engine, &mut deferred);
+		let now_blocked = blocked(&engine);
+		if now_blocked != was_blocked {
+			match now_blocked {
+				Some(b) => eprintln!("searchd: indexing stopped: {} budget reached", b.name()),
+				None => eprintln!("searchd: indexing resumed"),
+			}
+			was_blocked = now_blocked;
+		}
 		match pass(warm, || index_some(&engine, &mut take, &mut deferred)) {
 			Pass::Worked => {
-				indexed_since_merge = true;
 				backoff = WRITE_BACKOFF;
 				continue;
 			}
@@ -94,15 +93,15 @@ pub fn run(engine: Arc<Engine>) {
 			}
 			Pass::Idle => {}
 		}
+		// Run cleanup even when blocked so deleted files free budget and let
+		// indexing resume; skip coalescing healthy small segments while blocked.
+		let allow_small = blocked(&engine).is_none();
+		if pass(warm, || merge(&engine, allow_small)) && blocked(&engine).is_none() {
+			continue;
+		}
 		engine.maybe_compact();
 		if !engine.content_ready.swap(true, Ordering::SeqCst) {
 			release_memory();
-		}
-		if indexed_since_merge {
-			if pass(warm, || merge(&engine)) {
-				engine.poke_indexer();
-			}
-			indexed_since_merge = false;
 		}
 		engine.wait_for_work(wait_for(&deferred));
 	}
@@ -377,7 +376,10 @@ fn commit(engine: &Engine, mut buf: Vec<(u32, PathBuf, FileSig, Vec<u32>)>, gene
 /// Rebuilds segments that are mostly stale records or too small to be
 /// worth a lookup each: their live files go back to pending, and the
 /// segment file is deleted. True when it sent files back to pending.
-fn merge(engine: &Engine) -> bool {
+fn merge(engine: &Engine, include_small: bool) -> bool {
+	if engine.content.read().as_ref().is_none_or(|c| c.segs.iter().all(Option::is_none)) {
+		return false;
+	}
 	let mut tg = engine.tree_write();
 	let Some(tree) = tg.as_mut() else { return false };
 	let mut cg = engine.content.write();
@@ -399,7 +401,7 @@ fn merge(engine: &Engine) -> bool {
 			s.live = live[slot];
 		}
 	}
-	let slots = content.to_merge();
+	let slots = content.to_merge(include_small);
 	let dropped = !slots.is_empty();
 	if dropped {
 		let drop: HashSet<u32> = slots.iter().copied().collect();

@@ -135,7 +135,7 @@ pub const SECRET_PREFIXES: [&str; 17] = [
 ];
 /// `auth.json` is where agent CLIs (codex, grok, factory, opencode) keep
 /// their login tokens.
-pub const SECRET_SUFFIXES: [&str; 20] = [
+pub const SECRET_SUFFIXES: [&str; 22] = [
 	".pem",
 	".key",
 	".p12",
@@ -155,6 +155,8 @@ pub const SECRET_SUFFIXES: [&str; 20] = [
 	"token.json",
 	"tokens.json",
 	"credentials.toml",
+	"-oauth-token",
+	"_oauth_token",
 	"_history",
 ];
 
@@ -663,22 +665,25 @@ impl Engine {
 	/// Asks for a whole-root rebuild. One thread does them, and never two closer
 	/// together than `rebuild_interval`: a storm of dropped-event batches cannot
 	/// chain full walks. Until it has finished, a scope large enough to trust
-	/// the live feed is refused (`fresh`).
-	pub fn rebuild_in_background(self: &Arc<Engine>) {
+	/// the live feed is refused (`fresh`). True when this call newly scheduled a
+	/// rebuild.
+	pub fn rebuild_in_background(self: &Arc<Engine>) -> bool {
 		self.catching_up.store(true, Ordering::SeqCst);
 		let (lock, cv) = &self.rebuild;
 		let mut r = lock.lock().unwrap();
-		if !r.wanted {
+		let newly = !r.wanted;
+		if newly {
 			r.wanted = true;
 			cv.notify_one();
 		}
 		if r.thread {
-			return;
+			return newly;
 		}
 		r.thread = true;
 		let me = self.clone();
 		drop(r);
 		let _ = std::thread::Builder::new().name("searchd-rebuild".into()).spawn(move || me.rebuild_loop());
+		newly
 	}
 
 	/// True from a rebuild request until the rebuild has finished.
@@ -762,14 +767,15 @@ impl Engine {
 	}
 
 	fn fold<R>(&self, mut g: RwLockWriteGuard<'_, Option<Tree>>, f: impl FnOnce(&mut Tree, &mut Relister) -> (R, Walks)) -> Option<R> {
+		let dead_before = g.as_ref()?.dead;
 		let (out, mut work) = {
 			let tree = g.as_mut()?;
 			let mut ctx = self.relister();
 			f(tree, &mut ctx)
 		};
-		let queued = g.as_ref().is_some_and(|t| !t.pending.is_empty());
+		let wake = g.as_ref().is_some_and(|t| !t.pending.is_empty() || t.dead > dead_before);
 		drop(g);
-		if queued {
+		if wake {
 			self.poke_indexer();
 		}
 		if !work.is_empty() {
@@ -781,11 +787,12 @@ impl Engine {
 
 	fn mutate<R>(&self, mut g: RwLockWriteGuard<'_, Option<Tree>>, f: impl FnOnce(&mut Tree, &mut Relister) -> R) -> Option<R> {
 		let tree = g.as_mut()?;
+		let dead_before = tree.dead;
 		let mut ctx = self.relister();
 		let out = f(tree, &mut ctx);
-		let queued = !tree.pending.is_empty();
+		let wake = !tree.pending.is_empty() || tree.dead > dead_before;
 		drop(g);
-		if queued {
+		if wake {
 			self.poke_indexer();
 		}
 		Some(out)
@@ -1039,22 +1046,22 @@ impl Engine {
 		match g.as_ref() {
 			None => serde_json::json!({ "ready": false }),
 			Some(t) => {
-				let (mut live, mut noindex, mut pending) = (0usize, 0usize, 0usize);
+				let (mut live, mut noindex, mut pending, mut indexed) = (0usize, 0usize, 0usize, 0usize);
 				for n in &t.nodes {
 					if n.kind == crate::tree::K_FILE && n.flags & crate::tree::F_DEAD == 0 {
 						match n.doc {
 							DOC_LIVE => live += 1,
 							DOC_NOINDEX => noindex += 1,
 							DOC_PENDING => pending += 1,
-							_ => {}
+							_ => indexed += 1,
 						}
 					}
 				}
-				let (segments, blocked) = {
+				let (segments, index_bytes, blocked) = {
 					let c = self.content.read();
 					match c.as_ref() {
-						Some(c) => (c.segs.iter().flatten().count(), c.room()),
-						None => (0, None),
+						Some(c) => (c.segs.iter().flatten().count(), c.bytes(), c.room()),
+						None => (0, 0, None),
 					}
 				};
 				serde_json::json!({
@@ -1068,9 +1075,10 @@ impl Engine {
 				"skippedFolders": t.skips_under(0),
 				"live": self.live.running(),
 				"contentReady": self.content_ready.load(Ordering::SeqCst),
-				"indexedFiles": t.docs.len(),
+				"indexedFiles": indexed,
 				"pending": t.pending.len(),
 				"segments": segments,
+				"indexBytes": index_bytes,
 				"indexBlocked": blocked.map(Block::name),
 				"globalIgnoreAnchored": self.global.anchored().is_some(),
 				"globalIgnoreRule": self.global.anchored().map(|(rule, _)| rule),

@@ -55,7 +55,7 @@ Write the one-line rule and delete whatever it supersedes.
 ## Providers and defaults
 
 ```
-pi CLI (v1.9.0) — @earendil-works/pi-coding-agent
+pi CLI (v1.9.1) — @earendil-works/pi-coding-agent
   ├─ anthropic + anthropic-sub.ts     → Claude Max OAuth (/login)
   ├─ xai, openai-codex, kimi-coding   → /login (auth.json)
   ├─ openrouter                       → /login (auth.json)
@@ -143,7 +143,7 @@ bash pi-setup/verify-patches.sh     # read-only audit; each FAIL prints its fix
 | `mcp-index.js` | pi core `dist/extensions/mcp/index.js` | lazy MCP connect (stock connects every enabled server at every session start); a server's `idleTimeout` (s) closes its transport when unused |
 | **pi-tui width patch** | **every** pi-tui copy | conservative grapheme widths; without it the TUI smears on Indic/exotic unicode |
 | **our bundle** | `dist/muzzpi-bundle/`, `pi` → its launcher `pi` | what pi runs: the patched files, bundled; stale after any change to them. The launcher sets `MallocLargeCache=0` (macOS kept ~640 MB of freed buffers per long session) for pi alone: `cli.js` drops it, so nothing pi runs inherits it |
-| speed patches | `pi-core-patches/text-patches.mjs` | edits to pi-tui `markdown.js`, `assistant-message.js`, `interactive-mode.js`, each applied only to the stock file (sha256) it was made on; a drifted one is skipped (pi stays correct, slower) until re-derived; `markdown-stream.test.ts` pins that a streaming reply renders as stock |
+| speed patches | `pi-core-patches/text-patches.mjs` | edit to `interactive-mode.js` (`tool-row-result`), applied only to the stock file (sha256) it was made on; a drifted one is skipped (pi stays correct, slower) until re-derived (`streaming-markdown` retired in 1.9.1: upstream pi-tui now ships `lexReusingInline`) |
 | extension bundles | `~/.pi/agent/extensions/` | `.js` only; a stray `.ts` shadows its bundle |
 | MCP config | `~/.pi/agent/mcp.json` | every server has a `description`; no `-builtin:mcp` in `settings.json` |
 | sub-agent models | `~/.pi/agent/agent-models.json` | valid, every id listed by `pi --list-models` |
@@ -333,12 +333,11 @@ every quantifier there**: an uncapped `[\w.-]*token[\w.-]*` took 284 s on 1 MB.
 
 `glob.ts` registers as `find`; there is no `glob` tool. The 7 GitHub tools are
 separate (`read_github` … `diff`); **there is no tool named `github`**.
-`web_search` tries `ext-config.json` `web-search.order` (Claude plan → Context.dev → DeepSeek →
-Parallel); Claude needs no key (pi's OAuth, skipped without a plan login), while auth and credit
-failures are held for every process in `<agent dir>/cache/web-search-health.json`. A Context.dev key
-allows 2 requests in flight: the chain skips it rather than queue. Claude searches cost plan tokens,
-not dollars; each result names its search and token counts. **Keep the Claude Code identity system
-block in that request**: without it the plan endpoint rate-limits the call (429).
+`web_search` tries `ext-config.json` `web-search.order` (Exa → Context.dev → DeepSeek); auth and
+credit failures are held for every process in `<agent dir>/cache/web-search-health.json`. A
+Context.dev key allows 2 requests in flight: the chain skips it rather than queue. Exa maps `fast` →
+`lite`, `one-shot` → `auto`, `agentic` → `deep` (with `additionalQueries`), uses `contents: {
+highlights: true }`, forwards `notices` to the model, and never forwards `warnings`.
 
 **`read_web_page` is one crawlapi.dev call** (`CRAWLAPI_API_KEY` in `~/.zshrc`; `POST /v1/scrape`,
 only `url`, `format`, `timeout`): crawlapi renders and converts, we keep no fetch, HTML parsing or
@@ -392,7 +391,7 @@ ack over 100 ms runs `rg`**: the tools never depend on it; nothing touches it at
   folders a scope trusts the feed.
 - **Credential files never enter the index** (`is_secret`); segments carry `index_rules` and a
   crc checked at open, so a rule change purges them.
-- **Budgets** (`main.rs`): disk floor max(5 GiB, 5%), 1 GiB cap, index after 120 s unchanged,
+- **Budgets** (`main.rs`): disk floor max(5 GiB, 5%), 4 GiB cap, index after 120 s unchanged,
   a rebuild per 600 s at most; `status.indexBlocked` says why it stopped.
 - **Starts only on a passing stamp** (`selftest.json`, `ok`); another rg re-checks first, and `ok:
   false` is final for that pair (the client respawns every 60 s). No responsible app, bad HOME or

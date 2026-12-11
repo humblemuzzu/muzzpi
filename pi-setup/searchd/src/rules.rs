@@ -66,7 +66,7 @@ const SKIP_SYSTEM: [&str; 19] = [
 
 /// Under home: app data (all of ~/Library, which holds Mail, Messages,
 /// browser profiles and caches), toolchains, package caches and the trash.
-const SKIP_HOME: [&str; 52] = [
+const SKIP_HOME: [&str; 69] = [
 	"Library",
 	".Trash",
 	"Music/Music",
@@ -110,21 +110,38 @@ const SKIP_HOME: [&str; 52] = [
 	".windsurf/extensions",
 	".codex/.tmp",
 	".kube/cache",
-	// Agent transcripts and undo snapshots: copies of everything said and
-	// edited, rewritten all day, and full of pasted tokens.
+	// Agent transcripts, caches and undo snapshots: copies of everything said
+	// and edited, rewritten all day, and full of pasted tokens.
 	".pi/agent/sessions",
 	".pi/agent/sessions-sub",
+	".pi/agent/cache",
+	".pi/agent/locks",
 	".pi/file-changes",
 	".claude/projects",
+	".claude/plugins/cache",
+	".codex/plugins/cache",
 	".cursor/projects",
+	".cursor/plugins/cache",
+	".gemini/antigravity-cli/brain",
+	".gemini/antigravity-cli/conversations",
+	".gemini/antigravity-cli/log",
+	".gemini/antigravity-cli/cache",
+	".gemini/antigravity/brain",
+	".gemini/antigravity/conversations",
+	".gemini/antigravity/log",
+	".gemini/antigravity/cache",
 	".grok/marketplace-cache",
+	".grok/downloads",
+	".grok/runtime",
+	".aside/runtime",
+	".aside/models",
 	".vite-plus",
 	".electron-gyp",
 	".config/tokscale/cache",
 ];
 
-/// `~/.<tool>/<name>`: installed editor extensions, and agents' session logs.
-const SKIP_HOME_DOT_CHILDREN: [&str; 4] = ["extensions", "sessions", "archived_sessions", "transcripts"];
+/// `~/.<tool>/<name>`: installed editor extensions, caches, and agents' session logs.
+const SKIP_HOME_DOT_CHILDREN: [&str; 5] = ["extensions", "sessions", "archived_sessions", "transcripts", "cache"];
 
 /// Folders that hold installed dependencies, caches or build output,
 /// outside git repos. A rule only meets a folder rg would enter, so a
@@ -438,8 +455,12 @@ mod tests {
 			"/Users/u/.npm",
 			"/Users/u/.pi/file-changes",
 			"/Users/u/.pi/agent/sessions",
+			"/Users/u/.pi/agent/cache",
 			"/Users/u/.pi/agent/searchd",
+			"/Users/u/.gemini/antigravity-cli/brain",
+			"/Users/u/.gemini/antigravity/brain",
 			"/Users/u/.trae/extensions",
+			"/Users/u/.factory/cache",
 			"/Users/u/.grok/sessions",
 			"/Users/u/.codex/archived_sessions",
 			"/Users/u/Documents/app/node_modules",

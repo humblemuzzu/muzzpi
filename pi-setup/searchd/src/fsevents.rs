@@ -28,6 +28,7 @@ pub struct Pending {
 	cookie: u64,
 	batches: u64,
 	pub dropped: bool,
+	pub drop_reason: &'static str,
 }
 
 /// One wake-up's worth of changes.
@@ -38,6 +39,7 @@ pub struct Changes {
 	pub cookie: u64,
 	pub batches: u64,
 	pub dropped: bool,
+	pub drop_reason: &'static str,
 }
 
 /// The change set, shared by the feed's callback and the thread that folds it in.
@@ -59,6 +61,9 @@ impl Pending {
 			return;
 		}
 		if self.dropped || flags & (USER_DROPPED | KERNEL_DROPPED) != 0 {
+			if !self.dropped {
+				self.drop_reason = if flags & KERNEL_DROPPED != 0 { "kernel" } else { "user" };
+			}
 			self.dropped = true;
 			return;
 		}
@@ -66,6 +71,7 @@ impl Pending {
 			self.relist.clear();
 			self.rewalk.clear();
 			self.dropped = true;
+			self.drop_reason = "overflow";
 			return;
 		}
 		if flags & MUST_SCAN_SUBDIRS != 0 {
@@ -86,6 +92,7 @@ impl Pending {
 			cookie: std::mem::take(&mut self.cookie),
 			batches: std::mem::take(&mut self.batches),
 			dropped: std::mem::take(&mut self.dropped),
+			drop_reason: std::mem::take(&mut self.drop_reason),
 		}
 	}
 }

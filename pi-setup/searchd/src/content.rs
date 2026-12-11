@@ -728,17 +728,18 @@ impl Content {
 		}
 	}
 
-	/// Segments worth rebuilding: mostly garbage, or too many small ones.
-	/// Small means well short of both batch limits, so a merge's own output
-	/// (full batches, and at most one remainder) is never small again.
-	pub fn to_merge(&self) -> Vec<u32> {
+	/// Segments worth rebuilding: mostly garbage, or (when `include_small`) too
+	/// many small ones. Small means well short of both batch limits, so a
+	/// merge's own output (full batches, and at most one remainder) is never
+	/// small again.
+	pub fn to_merge(&self, include_small: bool) -> Vec<u32> {
 		let mut out: Vec<u32> = Vec::new();
 		let mut small = Vec::new();
 		for (slot, s) in self.segs.iter().enumerate() {
 			let Some(s) = s else { continue };
-			if s.n_docs > 0 && (s.live as u64) * 2 < s.n_docs as u64 {
+			if s.n_docs == 0 || (s.live as u64) * 2 < s.n_docs as u64 {
 				out.push(slot as u32);
-			} else if s.bytes < BATCH_BYTES / 4 && (s.n_docs as usize) < BATCH_FILES / 2 {
+			} else if include_small && s.bytes < BATCH_BYTES / 4 && (s.n_docs as usize) < BATCH_FILES / 2 {
 				small.push(slot as u32);
 			}
 		}
@@ -784,14 +785,17 @@ mod tests {
 		for s in c.segs.iter_mut().flatten() {
 			s.live = s.n_docs;
 		}
-		assert!(c.to_merge().is_empty(), "full segments were picked for a merge");
+		assert!(c.to_merge(true).is_empty(), "full segments were picked for a merge");
 		for _ in 0..16 {
 			segment(&mut c, &p, 3, 10);
 		}
 		for s in c.segs.iter_mut().flatten() {
 			s.live = s.n_docs;
 		}
-		assert_eq!(c.to_merge().len(), 16, "small segments were not merged");
+		assert!(c.to_merge(false).is_empty(), "healthy small segments must stay when blocked");
+		assert_eq!(c.to_merge(true).len(), 16, "small segments were not merged");
+		c.segs[0].as_mut().unwrap().live = 0;
+		assert_eq!(c.to_merge(false), vec![0], "dead segments must still be dropped when blocked");
 		let _ = std::fs::remove_dir_all(&dir);
 	}
 

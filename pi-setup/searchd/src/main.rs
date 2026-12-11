@@ -187,7 +187,7 @@ fn main() -> ExitCode {
 				budget: Budget {
 					free_floor: 5 << 30,
 					free_percent: 5,
-					cap: 1 << 30,
+					cap: 4 << 30,
 				},
 				quiet_window: Duration::from_secs(120),
 				rebuild_interval: Duration::from_secs(600),

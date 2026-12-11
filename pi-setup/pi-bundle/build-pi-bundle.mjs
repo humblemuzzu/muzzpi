@@ -31,7 +31,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const UPSTREAM = {
-	tag: "v1.9.0",
+	tag: "v1.9.1",
 	recipe: "scripts/build-coding-agent-bundle.mjs",
 	recipeSha256: "9d0942a59faa3e63e9ac0c27bab47758c00dae504779d50a8db2420413e7b722",
 	esbuild: "0.28.2",

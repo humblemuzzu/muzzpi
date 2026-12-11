@@ -60,7 +60,7 @@ export function deepseekQuery(text: string, call: ProviderCall, notes: string[])
 	}
 	const opText = ops.join(" ");
 	const room = Math.max(0, MAX_QUERY_CHARS - opText.length - (opText ? 1 : 0));
-	return [clipWords(text, room), opText].filter(Boolean).join(" ").slice(0, MAX_QUERY_CHARS);
+	return [...[clipWords(text, room), opText].filter(Boolean).join(" ")].slice(0, MAX_QUERY_CHARS).join("");
 }
 
 function deepseekError(res: HttpResponse): ProviderError {

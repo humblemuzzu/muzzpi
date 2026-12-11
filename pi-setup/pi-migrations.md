@@ -12,6 +12,30 @@ file would have silently reverted an upstream feature or fix.
 
 ---
 
+## 1.9.1 (2026-12-11) — from 1.9.0, 0 core patches drifted, `streaming-markdown` retired (upstreamed), `tool-row-result` new sha
+
+**Patch drift (registry tarballs, stock 1.9.0 vs 1.9.1):** all seven core patch files byte-identical. pi-tui `utils.js`
+unchanged (width patch as is). Upstream pi-tui `markdown.js` added `lexReusingInline` (block-pass with per-block inline
+reuse) and fixed `latexBlock.start` to stop at the first blank line (0.36 ms/frame streaming 8.6 KB), superseding our
+`streaming-markdown` patch: retired from `text-patches.mjs` and `markdown-stream.test.ts` trashed. `interactive-mode.js`
+only added the `/radius` easter egg (`playRadius`, `radiusIntroShown`); `tool-row-result`'s anchor is still unique, new
+stock sha256 only.
+
+**Bundle recipe unchanged:** `UPSTREAM.tag` bumped to v1.9.1; `recipeSha256` and `esbuild` 0.28.2 byte-identical.
+`bundle-fidelity` 87/93, the rest npm dependency drift.
+
+**Prompt & runtime:** `system-prompt.js` and `agent-session.js` add a `model` section naming the active model (follows
+model switches); works with our `extensions/system-prompt.ts` unchanged. `pi-mcp` `transports/stdio.js` only improved
+Windows `taskkill /T` and pipe teardown on SIGKILL timeout. `pi-agent-core` and `pi-codemode` unchanged. Catalog: all 51
+configured model ids across `model-scopes.json`, `settings.json`, and `agent-models.json` unchanged (`0` removed, `0`
+changed).
+
+**Verified:** staged in `/tmp/pi-1.9.1-prefix` first (verify 27/27, `bundle-fidelity` 87/93, smoke `UPDATE_OK`, live
+`find` + Exa `web_search`), then `update-pi.sh 1.9.1` (verify 27/27, smoke `UPDATE_OK`; Anthropic OAuth canary failed
+with the org's pre-existing 403 `oauth_not_allowed`, unrelated to 1.9.1), live extension test suites passed, and live
+`pi -p` verified `find` + Exa `web_search`. 1.9.0's bundle chunks preserved with `cp -Rn`.
+Backup: `~/pi-update-backup-1.9.0-20261211-164534`.
+
 ## 1.9.0 (2026-12-10) — from 1.8.0, three core patches, one speed sha and the bundle recipe re-derived
 
 **Patch drift (registry tarballs, stock 1.8.0 vs 1.9.0):** four core patch files identical. `keybindings.js` (an

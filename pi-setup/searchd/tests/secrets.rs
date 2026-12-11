@@ -11,7 +11,7 @@ use searchd::selftest::{content_dir, engine_with, temp_root};
 /// Credential locations that only count under home (here, the root).
 const HOME_SECRETS: [&str; 2] = [".wrangler/config/default.toml", ".cargo/credentials.toml"];
 
-const SECRET_FILES: [&str; 21] = [
+const SECRET_FILES: [&str; 22] = [
 	"p/.zshrc",
 	"p/.zshrc.bak-20260730",
 	"p/.zshrc.swp",
@@ -19,6 +19,7 @@ const SECRET_FILES: [&str; 21] = [
 	"p/.codex/auth.json",
 	"p/.claude/.credentials.json",
 	"p/.gemini/oauth_creds.json",
+	"p/.gemini/antigravity-oauth-token",
 	"p/.broski/token",
 	"p/vendor/credentials/token.json",
 	"p/Secrets/prod.yaml",

@@ -50,7 +50,7 @@ function hostOf(url: string): string {
 
 const inDomain = (host: string, domain: string) => host === domain || host.endsWith(`.${domain}`);
 
-/** providers honour the domain filters unevenly (Parallel drops exclude when include is set), so the answer is checked here. */
+/** providers honour domain filters unevenly (e.g. truncated operator queries), so the answer is checked here. */
 function applyDomainFilters(request: SearchRequest, result: ProviderResult): ProviderResult {
 	const { includeDomains, excludeDomains } = request;
 	if (!includeDomains.length && !excludeDomains.length) return result;
@@ -77,7 +77,7 @@ export async function searchWithFallback(request: SearchRequest, opts: ChainOpti
 				provider: id,
 				outcome: "skipped",
 				kind: "missing_key",
-				reason: provider.keyEnv ? `${provider.keyEnv} is not set` : (provider.missingKey ?? "not configured"),
+				reason: `${provider.keyEnv} is not set`,
 			});
 			continue;
 		}
