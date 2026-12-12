@@ -3,11 +3,13 @@
 A setup for Google's [Antigravity CLI](https://antigravity.google/product/antigravity-cli)
 (`agy`): it stops asking permission for everything, shows your quota and
 context under the prompt, lets a conversation fill 786k tokens before it
-compacts, reads every web page with the [crawlapi](https://crawlapi.dev) `crawl` CLI, keeps
-its replies readable, and turns off every piece of telemetry that has a switch.
+compacts, trims TUI redraw and launch overhead, adds an `agyo` shortcut for
+Orchestrator, reads every web page with the [crawlapi](https://crawlapi.dev)
+`crawl` CLI, keeps its replies readable, and turns off every piece of telemetry
+that has a switch.
 
 ```
-  Neon High · accept-edits                          ctx 12% of 1M · 5h 90% · week 86% · main
+  Neon High · accept-edits                    ctx 47% (367k) · rebill 1× 219k · 5h 96% · week 86% · main
 ```
 
 ## Install
@@ -54,15 +56,27 @@ safe to run again.
 | `notifications` | `true` | A desktop notification when it finishes or needs you |
 | `altScreenMode` | `always` | Full-screen mode: mouse scroll, click to expand, prompt pinned at the bottom |
 | `queuedMessages` | `send-immediately` | What you type while it works goes in right away (`Alt+M` queues one instead) |
+| `verbosity` | `low` | Collapses tool chatter into a compact summary to cut redraw lag (`Ctrl+O` expands) |
+| `runningLightSpeed` | `off` | Turns off the moving progress animation while the model thinks |
+| `hideActiveItems` | `true` | Hides the live task/subagent tray under the prompt (`/tasks` and `/agents` still list them) |
+| `orchestrator` | Neon High + Hydrogen High | Saved planner and executor pair for Orchestrator; your default `model` stays untouched |
 | `showTips`, `showFeedbackSurvey` | `false` | No tips, no surveys |
 | `statusLine` | `statusline.py` | Model, mode, context used, 5-hour and weekly quota, git branch; also records quota changes for the usage report |
 
 All of these live in `~/.gemini/antigravity-cli/settings.json`. On top of
-them, the script adds an `agy` shell function to `~/.zshrc` (or `~/.bashrc`)
-that starts every session with `--dangerously-skip-permissions`, so the
-prompts that remain (files outside your home, ask rules) are approved too.
-Subcommands such as `agy usage` run unchanged. `command agy` runs it without
-the flag.
+them, the script adds two shell functions and four startup variables to
+`~/.zshrc` (or `~/.bashrc`):
+
+- **`agy()`** starts every session with `--dangerously-skip-permissions`, so
+  the prompts that remain (files outside your home, ask rules) are approved
+  too. Subcommands such as `agy usage`, `agy login`, and `agy update` run
+  unchanged. `command agy` runs it without the flag.
+- **`agyo()`** launches a single session in Orchestrator (using the saved Neon
+  High planner + Hydrogen High executor pair) without changing your default
+  model.
+- **Faster startup and lighter rendering:** `AGY_CLI_DISABLE_AUTO_UPDATE=true`
+  (update manually with `agy update`), `AGY_CLI_DISABLE_LATEX=1`,
+  `AGY_CLI_GRAPHICS=off`, and `AGY_CLI_OSC94=off`.
 
 None of this turns off Google's safety monitors (see below): they run on
 Google's say, whatever the permission mode. Don't use `--mode auto` to go
@@ -140,11 +154,17 @@ One line under the prompt. Plain text; colour only when something needs you:
 - **Left:** model and mode, then `waiting for you` (yellow) when it needs an
   approval, `error` (red), and how many agents, tasks and queued messages are
   running.
-- **Right:** context used out of the window, Gemini quota for the 5-hour and
-  weekly windows, Claude quota once you have used some, cost when `agy` reports
-  it, and the git branch.
+- **Right:** context used toward your compaction ceiling with current token
+  count (`ctx 47% (367k)`), unexpected prompt-cache rebills in this session
+  when any happen (`rebill 1× 219k`, hidden when zero; highlighted yellow/red
+  on a turn that just broke cache, plain text once later turns stay cached),
+  Gemini quota for the 5-hour and weekly windows, Claude quota once you have
+  used some, cost when `agy` reports it, and the git branch.
 - Context turns yellow at 70% and red at 85%. Quota turns yellow under 20% and
   red under 5%, and then shows how long until it resets.
+- Cache tracking reads only newly appended transcript bytes via an offset cursor
+  in `~/.gemini/antigravity-cli/cache-watch.json`, so idle redraws do no
+  transcript reads or disk writes.
 - On a narrow pane it drops the least useful parts first.
 
 ## Web pages through the crawl CLI
@@ -280,7 +300,8 @@ command printed at the end of its report.
 - **Work or school Google accounts** can have admin rules that override some of
   these settings.
 - **Undo:** copy `settings.json.bak-<date>` back over `settings.json`, delete
-  the three `export` lines and the `agy()` function from `~/.zshrc`, and delete
+  the Antigravity `export` lines and the `# >>> muzzpi agy >>>` block (`agy()`
+  and `agyo()`) from `~/.zshrc`, and delete
   `~/.gemini/antigravity-cli/quota-history.jsonl` if you want.
 - **Nothing here drives `agy` for you or switches off Google's checks.** Google
   suspends accounts that wrap or automate `agy`; this setup only changes

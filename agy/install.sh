@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Antigravity CLI (agy): no permission prompts, a status line, telemetry off, compaction at 786k, web pages through the crawl CLI, readable replies.
-#   bash agy/install.sh                the settings, the status line, telemetry off, compaction at 786k, the web rule, the reply format
+# Antigravity CLI (agy): no permission prompts, a status line, telemetry off, compaction at 786k, fast TUI, `agyo` for Orchestrator, web pages through the crawl CLI, readable replies.
+#   bash agy/install.sh                the settings, the status line, telemetry off, compaction at 786k, fast TUI, `agyo`, the web rule, the reply format
 #   bash agy/install.sh --with-rules   also the working rules and the /handoff skill
 #   bash agy/install.sh --with-workers also pi-worker and the /workers, /ship, /squad, /recon, /design skills (needs pi)
 set -euo pipefail
@@ -41,6 +41,13 @@ s.update({
     "notifications": True,
     "altScreenMode": "always",
     "queuedMessages": "send-immediately",
+    "verbosity": "low",
+    "runningLightSpeed": "off",
+    "hideActiveItems": True,
+    "orchestrator": {
+        "planner": "Gemini 4 Neon (High)",
+        "executor": "Gemini 4 Hydrogen (High)",
+    },
     "showTips": False,
     "showFeedbackSurvey": False,
     "statusLine": {"type": "command", "command": "python3 ~/.gemini/antigravity-cli/statusline.py"},
@@ -128,10 +135,31 @@ elif ! grep -q AGY_CLI_AUTO_COMPACT_OVERRIDE "$RC"; then
 fi
 echo "compaction   $RC"
 python3 - "$RC" <<'PY'
+import pathlib, sys
+rc = pathlib.Path(sys.argv[1])
+text = rc.read_text()
+vars_ = [
+    ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+    ("AGY_CLI_DISABLE_LATEX", "1"),
+    ("AGY_CLI_GRAPHICS", "off"),
+    ("AGY_CLI_OSC94", "off"),
+]
+missing = [f"export {k}={v}" for k, v in vars_ if k not in text]
+if missing:
+    block = "\n# Antigravity: faster startup and less terminal rendering work\n" + "\n".join(missing) + "\n"
+    anchor = "export AGY_CLI_AUTO_COMPACT_OVERRIDE=75%\n"
+    if anchor in text:
+        text = text.replace(anchor, anchor + block, 1)
+    else:
+        text = text.rstrip("\n") + "\n" + block
+    rc.write_text(text)
+PY
+echo "fast startup $RC"
+python3 - "$RC" <<'PY'
 import pathlib, re, sys
 rc = pathlib.Path(sys.argv[1])
 text = rc.read_text()
-subcommands = "acp|agent|agents|changelog|conversations|help|install|mcp|mic-serve|models|plugin|plugins|remote-control|update|usage"
+subcommands = "acp|agent|agents|changelog|conversations|help|install|login|logout|mcp|mic-serve|models|plugin|plugins|remote-control|update|usage"
 old = ("# Antigravity: never ask for permission (subcommands such as `agy usage` take no flags)\n"
        "agy() {\n"
        '  case "${1:-}" in\n'
@@ -156,7 +184,15 @@ block = ("# >>> muzzpi agy >>>\n"
          "      return $agy_status ;;\n"
          "  esac\n"
          "}\n"
+         "# Launch one session in Orchestrator (Neon High + Hydrogen High) without changing the default model.\n"
+         "agyo() {\n"
+         '  agy --model gemini-pro-orchestrator-neon "$@"\n'
+         "}\n"
          "# <<< muzzpi agy <<<\n")
+standalone_agyo = re.compile(
+    r"\n# Antigravity: launch one session in Orchestrator[^\n]*\nagyo\(\) \{\n  agy --model gemini-pro-orchestrator-neon \"\$@\"\n\}\n"
+)
+text = standalone_agyo.sub("\n", text)
 marked = re.compile(r"# >>> muzzpi agy >>>\n.*?# <<< muzzpi agy <<<\n", re.S)
 if marked.search(text):
     text = marked.sub(lambda _: block, text)
@@ -169,7 +205,7 @@ else:
     text = text.rstrip("\n") + "\n\n" + block
 rc.write_text(text)
 PY
-echo "no prompts   $RC (agy() also gives its pane the gruvbox palette while it runs)"
+echo "no prompts   $RC (agy() gives its pane the gruvbox palette; agyo() launches Orchestrator)"
 
 ARGV="$HOME/.antigravity/argv.json"
 if [ -f "$ARGV" ]; then

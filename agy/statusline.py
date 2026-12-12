@@ -37,7 +37,7 @@ def short_tokens(n):
         return ""
     if n >= 1_000_000:
         return f"{n / 1_048_576:.0f}M" if n % 1_048_576 == 0 else f"{n / 1_000_000:.1f}M"
-    return f"{round(n / 1024)}K"
+    return f"{round(n / 1000)}k"
 
 
 def short_duration(seconds):
@@ -110,8 +110,15 @@ def build(data):
     used = ctx.get("used_percentage")
     if used is not None:
         colour = RED if used >= 85 else YELLOW if used >= 70 else ""
-        size = short_tokens(ctx.get("context_window_size"))
-        right.append((80, paint(f"ctx {round(used)}%" + (f" of {size}" if size else ""), colour)))
+        cur = ctx.get("current_usage") or {}
+        cur_tokens = (cur.get("input_tokens") or 0) + (cur.get("cache_read_input_tokens") or 0)
+        tok_text = f" ({short_tokens(cur_tokens)})" if cur_tokens else ""
+        right.append((80, paint(f"ctx {round(used)}%{tok_text}", colour)))
+    rebill = cache_watch(data.get("conversation_id") or data.get("session_id"), data.get("transcript_path"))
+    if rebill:
+        breaks, total_rebilled, turn_rebilled = rebill
+        colour = RED if turn_rebilled >= 200_000 else YELLOW if turn_rebilled > 0 else ""
+        right.append((65, paint(f"rebill {breaks}× {short_tokens(total_rebilled)}", colour)))
     quota = data.get("quota") or {}
     for prio, label, key, always in (
         (75, "5h", "gemini-5h", True),
@@ -153,6 +160,99 @@ def layout(left, right, width):
 
 
 QUOTA_HISTORY = os.path.expanduser("~/.gemini/antigravity-cli/quota-history.jsonl")
+CACHE_WATCH = os.path.expanduser("~/.gemini/antigravity-cli/cache-watch.json")
+CACHE_WATCH_MAX = 12
+
+
+def cache_watch(conv_id, transcript_path):
+    """Incrementally counts unexpected cache rebills for this conversation by tailing only new bytes."""
+    if not conv_id or not transcript_path:
+        return None
+    try:
+        size = os.stat(transcript_path).st_size
+    except OSError:
+        return None
+    try:
+        store = json.loads(open(CACHE_WATCH).read())
+        if not isinstance(store, dict):
+            store = {}
+    except (OSError, ValueError):
+        store = {}
+    entry = store.get(conv_id)
+    if not isinstance(entry, dict) or size < entry.get("offset", 0):
+        entry = {
+            "offset": 0,
+            "prev_in": 0,
+            "prev_model": "",
+            "saw_compaction": False,
+            "breaks": 0,
+            "rebilled": 0,
+            "turn_rebilled": 0,
+            "t": 0,
+        }
+    if size > entry["offset"]:
+        try:
+            with open(transcript_path, "rb") as fh:
+                fh.seek(entry["offset"])
+                chunk = fh.read(size - entry["offset"])
+        except OSError:
+            return None
+        cut = chunk.rfind(b"\n")
+        if cut >= 0:
+            for line in chunk[:cut].splitlines():
+                if (
+                    b'"PLANNER_RESPONSE"' not in line
+                    and b'"CHECKPOINT"' not in line
+                    and b'"USER_INPUT"' not in line
+                ):
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                kind = ev.get("type")
+                if kind == "USER_INPUT":
+                    entry["turn_rebilled"] = 0
+                elif kind == "CHECKPOINT":
+                    entry["saw_compaction"] = True
+                elif kind == "PLANNER_RESPONSE":
+                    uncached = ev.get("input_tokens") or 0
+                    cached = ev.get("cache_read_tokens") or 0
+                    cur_in = uncached + cached
+                    model = ev.get("model") or ""
+                    prev_in = entry["prev_in"]
+                    if (
+                        prev_in >= 30_000
+                        and cached < 0.5 * prev_in
+                        and cur_in >= 0.5 * prev_in
+                        and not entry["saw_compaction"]
+                        and (not entry["prev_model"] or entry["prev_model"] == model)
+                    ):
+                        entry["breaks"] += 1
+                        entry["rebilled"] += uncached
+                        entry["turn_rebilled"] += uncached
+                    entry["prev_in"] = cur_in
+                    entry["prev_model"] = model
+                    entry["saw_compaction"] = False
+            entry["offset"] += cut + 1
+            entry["t"] = int(time.time())
+            store[conv_id] = entry
+            if len(store) > CACHE_WATCH_MAX:
+                for old_id, _ in sorted(store.items(), key=lambda kv: kv[1].get("t", 0))[:-CACHE_WATCH_MAX]:
+                    store.pop(old_id, None)
+            tmp = f"{CACHE_WATCH}.{os.getpid()}.tmp"
+            try:
+                with open(tmp, "w") as out:
+                    json.dump(store, out)
+                os.replace(tmp, CACHE_WATCH)
+            except OSError:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+    if entry["breaks"] <= 0:
+        return None
+    return entry["breaks"], entry["rebilled"], entry["turn_rebilled"]
 
 
 def last_line(path):
