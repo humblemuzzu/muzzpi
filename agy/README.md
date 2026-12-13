@@ -198,14 +198,44 @@ the ones after drift back.
 |---|---|
 | `~/.gemini/config/rules/response-format.md` | an always-on rule that overrides the built-in formatting: the shape follows the content (plain sentences for a simple answer, headings, short lists and tables only where they help), short sentences, blank lines, no nested lists, no file links, backticks only for commands you type |
 | `~/.gemini/config/rules/where-answers-go.md` | reports, plans, research and walkthroughs come back in the chat, never as artifacts in `agy`'s brain folder; a markdown file only when you ask for one, written inside the project (its docs folder unless you name another place), with the full answer still in the chat |
-| `~/.gemini/config/hooks/response-format.py` + an entry in `hooks.json` | a `PreInvocation` hook that repeats a one-paragraph reminder of both rules at the start of every turn (and every 20th model call in a long turn), so they do not fade |
+| `~/.gemini/config/hooks/pre-invocation.py` + `pre-invocation` in `hooks.json` | a `PreInvocation` hook that repeats the reply-format reminder every 20 model calls and delivers one-time watchdog notices to a subagent and its parent when a command is stopped or runs long |
 
 `agy`'s built-in prompt says to put extensive reports in artifacts and then
 not to repeat them in the reply, only point to them; the second rule overrides
 that.
 
-To undo it: delete the three files and the `response-format` entry in
+To undo it: delete the three files and the `pre-invocation` entry in
 `hooks.json`.
+
+## Command guard and watchdog
+
+Prevents stuck subagents, endless output loops, silent hangs, blinding pipes,
+and `task-*.log` SSD write amplification without rewriting normal command lines:
+
+| File | What it does |
+|---|---|
+| `~/.gemini/config/hooks/cmd-guard.py` + `cmd-guard` in `hooks.json` | `PreToolUse` on `run_command` blocks unbounded servers/watchers (requiring `IsDaemon: true` with stdout redirected, or a one-shot flag), hidden `&` backgrounding, bare `sleep 30+`, blinding pipes/redirects on test/build runners, and unredirected recursive `grep`; caps `rg` output and auto-fills `NotificationTimeoutSeconds` (180s subagent, 300s main) when omitted on non-instant commands. `PostToolUse` appends a warning if exit code 0 hides an earlier failure behind a pipe or `&&` |
+| `~/.local/bin/agy-watchdog` + `~/Library/LaunchAgents/local.agy-watchdog.plist` (macOS) | a zero-write background LaunchAgent (30s idle / 15s active) that reads each command's `ANTIGRAVITY_SOURCE_METADATA` via `KERN_PROCARGS2` and stops only the offending process group on: wall-clock cap (15m subagent, 30m main, up to 60m when `NotificationTimeoutSeconds` is higher), 5m idle with 0 output and <5% CPU (with 60s Mac sleep forgiveness and remote-wait exemptions), endless repetitive output or 5 MB growing `task-*.log`, 150 MB/30s `agy` disk burst, or orphaned subagent daemons. Notifies both the subagent and parent via `pre-invocation.py` and highlights stuck/killed tasks in `statusline.py` |
+
+Overrides: `AGY_WATCHDOG_SUBAGENT_MAX_SEC`, `AGY_WATCHDOG_MAIN_MAX_SEC`,
+`AGY_WATCHDOG_CEILING_SEC`, `AGY_WATCHDOG_IDLE_SEC` (`0` disables),
+`AGY_WATCHDOG_WARN_SEC`. Pass `AGY_ALLOW_SILENT=1` or `# allow-silent` in a
+command to opt out of idle kill.
+
+To undo it: delete `cmd-guard.py`, remove `cmd-guard` from `hooks.json`, and
+run `launchctl bootout gui/$(id -u)/local.agy-watchdog`.
+
+## Export a session to Markdown (`agymd`)
+
+```bash
+agymd --conversation=932951d1-5799-43e6-a930-09d696a8ac7e
+```
+
+Installs `~/.local/bin/agymd`, which reads the session database read-only and
+writes a `.md` file in the current directory with your prompts, model thinking,
+and responses (no tool calls). Accepts `--conversation=<id>`, `-r <id>`, a
+unique prefix (`agymd 932951d1`), or no arguments for the latest session; flags:
+`--final-only`, `--no-thinking`, `-n <turns>`, `-o <path>`, `--copy`, `--stdout`.
 
 ## Telemetry
 

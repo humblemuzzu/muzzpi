@@ -293,6 +293,17 @@ files together. Sequence calls only when one call's output determines the next.
 Search files with `rg` (`rg` for text, `rg --files` for listing), never
 recursive `grep -r` or `find`: `rg` respects `.gitignore` and skips
 `node_modules` and `.git`. Keep plain `grep` for filtering piped output.
+Cap `rg` output with `--max-columns 2000 --max-filesize 5M`.
+
+Keep every shell command bounded and visible. Set `NotificationTimeoutSeconds`
+on any command expected to run over 10s (120–300s for tests and builds, up to
+1800s for long jobs). Never run watch modes or servers (`vitest`, `jest --watch`,
+`npm run dev`, `tail -f`, `ping` without `-c`) as normal commands: use one-shot
+flags (`vitest run`, `ping -c 4`) or pass `IsDaemon: true` with output redirected
+to a file (`> /tmp/cmd.log 2>&1`), and stop any daemon you started before
+finishing a subagent. Never background with `&` inside `run_command`, and never
+pipe tests, builds, typechecks, or installs into `tail`, `head`, or `grep` or
+redirect them to a file — `run_command` already captures the full output.
 
 Check the skills list at the start of a task: if a skill matches, load it before
 doing the work yourself.
@@ -301,8 +312,8 @@ When a named link is out of reach or a fetch fails, say what is blocking you:
 another page about the same topic is not what I asked for.
 
 For a long-running command or background task, wait for its completion notice
-instead of polling with sleep loops, and do other non-overlapping work
-meanwhile.
+instead of polling with `sleep` loops (bare `sleep 30+` is blocked), and do
+other non-overlapping work meanwhile.
 
 ### Subagents
 

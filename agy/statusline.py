@@ -98,12 +98,26 @@ def build(data):
     if model:
         left.append((90, model))
     left.append((60, data.get("cycle_mode") or "default"))
+    conv_id = data.get("conversation_id") or data.get("session_id")
+    guard = guard_status(conv_id)
+    if guard and guard.get("killCount"):
+        k = guard["killCount"]
+        left.append((95, paint(f"{k} guard kill{'s' if k > 1 else ''}", RED)))
     running = [s for s in (data.get("subagents") or []) if s.get("status") == "running"]
     if running:
         left.append((50, f"{len(running)} agent{'s' if len(running) > 1 else ''}"))
     if data.get("task_count"):
         n = data["task_count"]
-        left.append((45, f"{n} task{'s' if n > 1 else ''}"))
+        label = f"{n} task{'s' if n > 1 else ''}"
+        if guard and guard.get("maxSec", 0) >= 300:
+            mins = guard["maxSec"] // 60
+            label = f"{label} ({mins}m)"
+            if guard["maxSec"] >= 600 or guard.get("warnCount"):
+                label = paint(label, YELLOW)
+        left.append((45, label))
+    elif guard and guard.get("subagentWarnCount") and guard.get("subagentMaxSec", 0) >= 600:
+        mins = guard["subagentMaxSec"] // 60
+        left.append((48, paint(f"subagent task ({mins}m)", YELLOW)))
     if data.get("pending_input_count"):
         left.append((40, f"{data['pending_input_count']} queued"))
     ctx = data.get("context_window") or {}
@@ -161,7 +175,24 @@ def layout(left, right, width):
 
 QUOTA_HISTORY = os.path.expanduser("~/.gemini/antigravity-cli/quota-history.jsonl")
 CACHE_WATCH = os.path.expanduser("~/.gemini/antigravity-cli/cache-watch.json")
+GUARD_LIVE = os.path.expanduser("~/.gemini/antigravity-cli/cache/guard-live.json")
 CACHE_WATCH_MAX = 12
+
+
+def guard_status(conv_id):
+    if not conv_id:
+        return None
+    try:
+        with open(GUARD_LIVE) as fh:
+            raw = json.loads(fh.read())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    if time.time() - (raw.get("ts") or 0) > 900:
+        return None
+    entry = (raw.get("byRoot") or {}).get(conv_id)
+    return entry if isinstance(entry, dict) else None
 
 
 def cache_watch(conv_id, transcript_path):

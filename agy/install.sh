@@ -75,6 +75,13 @@ echo "settings     $D/settings.json"
 cp "$HERE/statusline.py" "$D/statusline.py"
 echo "status line  $D/statusline.py"
 
+if [ -f "$HERE/agymd.py" ]; then
+    mkdir -p "$HOME/.local/bin"
+    cp "$HERE/agymd.py" "$HOME/.local/bin/agymd"
+    chmod +x "$HOME/.local/bin/agymd"
+    echo "md export    ~/.local/bin/agymd"
+fi
+
 MCP="$HOME/.gemini/config/mcp_config.json"
 mkdir -p "$HOME/.gemini/config/rules"
 if [ -s "$MCP" ] && grep -q '"crawlapi"' "$MCP"; then
@@ -95,7 +102,10 @@ command -v crawl >/dev/null || echo "note: the crawl CLI is not on PATH; install
 cp "$HERE/rules/response-format.md" "$HOME/.gemini/config/rules/response-format.md"
 cp "$HERE/rules/where-answers-go.md" "$HOME/.gemini/config/rules/where-answers-go.md"
 mkdir -p "$HOME/.gemini/config/hooks"
-cp "$HERE/hooks/response-format.py" "$HOME/.gemini/config/hooks/response-format.py"
+cp "$HERE/hooks/pre-invocation.py" "$HOME/.gemini/config/hooks/pre-invocation.py"
+cp "$HERE/hooks/cmd-guard.py" "$HOME/.gemini/config/hooks/cmd-guard.py"
+chmod +x "$HOME/.gemini/config/hooks/pre-invocation.py" "$HOME/.gemini/config/hooks/cmd-guard.py"
+rm -f "$HOME/.gemini/config/hooks/response-format.py" "$HOME/.gemini/config/hooks/ssd-guard.py"
 HOOKS="$HOME/.gemini/config/hooks.json"
 [ -s "$HOOKS" ] && cp "$HOOKS" "$HOOKS.bak-$STAMP"
 python3 - "$HOOKS" <<'PY'
@@ -103,14 +113,65 @@ import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
 text = p.read_text() if p.exists() else ""
 cfg = json.loads(text) if text.strip() else {}
-cfg["response-format"] = {
+cfg.pop("response-format", None)
+cfg.pop("ssd-guard", None)
+cfg["pre-invocation"] = {
     "PreInvocation": [
-        {"type": "command", "command": "python3 ~/.gemini/config/hooks/response-format.py", "timeout": 5}
+        {"type": "command", "command": "python3 -S ~/.gemini/config/hooks/pre-invocation.py", "timeout": 5}
     ]
+}
+cfg["cmd-guard"] = {
+    "PreToolUse": [
+        {
+            "matcher": "run_command",
+            "hooks": [
+                {"type": "command", "command": "python3 -S ~/.gemini/config/hooks/cmd-guard.py", "timeout": 5}
+            ],
+        }
+    ],
+    "PostToolUse": [
+        {
+            "matcher": "run_command",
+            "hooks": [
+                {"type": "command", "command": "python3 -S ~/.gemini/config/hooks/cmd-guard.py", "timeout": 5}
+            ],
+        }
+    ],
 }
 p.write_text(json.dumps(cfg, indent=2) + "\n")
 PY
-echo "replies      ~/.gemini/config/rules/response-format.md, where-answers-go.md + hook in $HOOKS"
+echo "replies      ~/.gemini/config/rules/response-format.md, where-answers-go.md + PreInvocation hook in $HOOKS"
+echo "cmd guard    ~/.gemini/config/hooks/cmd-guard.py + PreToolUse/PostToolUse hooks in $HOOKS"
+
+if [ "$(uname)" = "Darwin" ] && [ -f "$HERE/agy-watchdog.py" ]; then
+    mkdir -p "$HOME/.local/bin" "$HOME/Library/LaunchAgents"
+    UID_NUM="$(id -u)"
+    launchctl bootout "gui/$UID_NUM/local.ssd-watchdog" 2>/dev/null || true
+    rm -f "$HOME/Library/LaunchAgents/local.ssd-watchdog.plist" "$HOME/.local/bin/ssd-watchdog"
+    cp "$HERE/agy-watchdog.py" "$HOME/.local/bin/agy-watchdog"
+    chmod +x "$HOME/.local/bin/agy-watchdog"
+    PLIST="$HOME/Library/LaunchAgents/local.agy-watchdog.plist"
+    python3 - "$PLIST" "$HOME/.local/bin/agy-watchdog" <<'PY'
+import pathlib, plistlib, sys
+plist_path, script_path = pathlib.Path(sys.argv[1]), sys.argv[2]
+data = {
+    "Label": "local.agy-watchdog",
+    "ProgramArguments": ["/usr/bin/python3", "-S", script_path],
+    "RunAtLoad": True,
+    "KeepAlive": True,
+    "Nice": 10,
+    "ProcessType": "Background",
+}
+plist_path.write_bytes(plistlib.dumps(data))
+PY
+    launchctl bootout "gui/$UID_NUM/local.agy-watchdog" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        launchctl print "gui/$UID_NUM/local.agy-watchdog" >/dev/null 2>&1 || break
+        sleep 0.1
+    done
+    launchctl bootstrap "gui/$UID_NUM" "$PLIST"
+    echo "watchdog     ~/.local/bin/agy-watchdog + $PLIST (loaded)"
+fi
 
 case "${SHELL:-}" in
     */bash) RC="$HOME/.bashrc" ;;
