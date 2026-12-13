@@ -43,8 +43,8 @@ function __singleCell(code) {
 `;
 export const FAST_EDITS = [
     [
-        "function asciiVisibleWidth(str) {",
-        `${FAST_PATH_CODE}function asciiVisibleWidth(str) {`,
+        "function simpleVisibleWidth(str) {",
+        `${FAST_PATH_CODE}function simpleVisibleWidth(str) {`,
     ],
     [
         "            i += length;\n        }\n        else {\n            return -1;\n        }\n    }\n    return width;\n}",
@@ -53,7 +53,7 @@ export const FAST_EDITS = [
     [
         "    if (isPrintableAscii(text)) {\n        if (text.length <= maxWidth) {",
         `    // ${FAST_MARKER}: text that fits is returned as it is, as the general path below returns it
-    const simpleWidth = asciiVisibleWidth(text);
+    const simpleWidth = simpleVisibleWidth(text);
     if (simpleWidth !== -1 && simpleWidth <= maxWidth) {
         return pad ? text + " ".repeat(maxWidth - simpleWidth) : text;
     }

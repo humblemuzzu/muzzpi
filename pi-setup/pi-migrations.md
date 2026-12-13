@@ -12,6 +12,45 @@ file would have silently reverted an upstream feature or fix.
 
 ---
 
+## 1.10.0 (2026-12-12) — from 1.9.1, two core patches, one speed sha and the width fast-path anchor updated
+
+**Patch drift (registry tarballs, stock 1.9.1 vs 1.10.0):** five core patch files byte-identical. `resource-loader.js`
+(deduplicating `AGENTS.md` via `getResourcePathKey`) merged clean, our hunk byte-identical. `mcp-index.js` gained
+`pi.registerPendingNamespace()` (`serverNamespace`, `declarePending`, `declarePendingReconnect`, `before_agent_start`);
+breaking upstream change: `codemode`'s `reachesTools` now returns `[]`, so our lazy-connect `tool_call` handler would
+never start servers for codemode scripts. Re-derived to inspect `event.input.code` directly (dotted-chain + discovery
+global extraction, case-insensitive `mcp__` narrowing) while keeping upstream's pending-namespace support.
+`interactive-mode.js` only disabled the Pi to Radius intro (`RADIUS_INTRO_ENABLED = false`); `tool-row-result`'s anchor
+stays unique, new stock sha256 only.
+
+**pi-tui width patch:** upstream `utils.js` expanded `isStandaloneGraphemeUnit` to Greek and Cyrillic (minus Cyrillic
+combining marks `U+0483..U+0489`) and routed truncation/wrapping/slicing through `graphemesOf`; `__clusterAdvance`
+applied clean (0 diffs vs patched 1.9.1 across 262,144 BMP cases and 10,000 random lines). Also restored our
+single-cell fast path (`apply-pi-tui-width-patch.mjs`): upstream had renamed `asciiVisibleWidth` to
+`simpleVisibleWidth` in 1.9.1, causing `withFastPath` to skip silently and `width-fast-path.test.ts` to fail; updated
+`FAST_EDITS` to `simpleVisibleWidth` (`width-fast-path.test.ts` 3/3 pass).
+
+**Bundle recipe unchanged:** `UPSTREAM.tag` bumped to v1.10.0; `recipeSha256` and `esbuild` 0.28.2 byte-identical.
+`bundle-fidelity` 87/93, the rest npm dependency drift.
+
+**Prompt & runtime:** `agent-session.js` refreshes `systemPromptOptions.model` on model switches; `cache-stats.js` uses
+`responseModel ?? model`; `loader.js` adds pending namespaces and symlink path-key dedup; `pi-ai` `anthropic-messages.js`
+adds optional `claudeCodeToolNames` (OAuth default unchanged). Unchanged: `cache-warmer.js`, compaction, `runner.js`,
+`image-resize-core.js`, `modes/rpc/`, `cli/args.js`, `main.js`, `tool-execution.js`, `pi-agent-core`, `pi-mcp`,
+`pi-schema`, focus `getPrimaryScrollView`/`viewportHeight`. Catalog: all 38 configured model ids unchanged (`0` removed,
+`0` changed); `gpt-6.3-astra` added; Anthropic catalog still declares 32 MiB (`maxRequestBytes` override stays).
+Startup: 262.9 → 262.4 ms.
+
+**Verified:** staged in `/tmp/pi-1.10.0-prefix` first (verify 26/26 + expected speed sha WARN, `bundle-fidelity` 87/93,
+smoke `UPDATE_OK`, live codemode → lazy `crawlapi` `account` and `api()`, live `write` + `edit` + `finder`), then
+`update-pi.sh 1.10.0` (verify 27/27, smoke `UPDATE_OK`; Anthropic OAuth canary failed with the org's pre-existing 403
+`oauth_not_allowed`, unrelated to 1.10.0). Live suites: 126/126 core/width/image/contract tests, 2,568 pass / 35 skip /
+1 fail (`image-budget.test.ts` expects an enabled `anthropic/` model) in `tools`, 489 pass / 1 fail
+(`agents-ui/model-source.test.ts` expects `sonnet` instead of `deepseek-flash`) in other extensions; live `pi -p`
+verified `codemode` → lazy `crawlapi` (`account` + `api()`), `write`, `edit`, failed `edit`, and background `finder`.
+1.9.1's bundle chunks preserved with `cp -Rn`.
+Backup: `~/pi-update-backup-1.9.1-20261212-062751`.
+
 ## 1.9.1 (2026-12-11) — from 1.9.0, 0 core patches drifted, `streaming-markdown` retired (upstreamed), `tool-row-result` new sha
 
 **Patch drift (registry tarballs, stock 1.9.0 vs 1.9.1):** all seven core patch files byte-identical. pi-tui `utils.js`

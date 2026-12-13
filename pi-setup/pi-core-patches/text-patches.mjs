@@ -27,7 +27,7 @@ export const PATCHES = [
 		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
 		package: "@earendil-works/pi-coding-agent",
 		file: "dist/modes/interactive/interactive-mode.js",
-		stock: "4d578bbc878dfb5a4db45dd3e30c46257e6e823141e86167b95c610dd1c63d7e",
+		stock: "68afc9835bcebaf433b56222ac8ee5f6405312140b4bf13576c56a0ba786607f",
 		edits: [
 			[
 				"component.updateResult({ ...event.result, isError: event.isError, durationMs: event.durationMs });",
