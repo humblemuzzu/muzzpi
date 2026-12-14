@@ -27,7 +27,7 @@ It reads rendered web pages, PDFs (text layer, up to 300 pages), Word, Excel, Po
 - Not `read_url_content` or `view_content_chunk`: they are denied.
 - Not `curl`, `wget`, or a Python or Node script that downloads HTML. `curl` stays for localhost and private hosts, HTTP APIs that answer JSON, response headers, and downloading files.
 - `search_web` finds pages; read the ones you need with `crawl`.
-- The browser subagent is for clicking through a UI, signing in or taking screenshots, not for reading.
+- Never use the built-in browser subagent or `/browser` (`execute_url(*)` is denied). For clicking through a UI, inspecting live DOM, CSS, console or network, or taking screenshots, use the `chrome-devtools` MCP server directly (load the `paper-chrome` skill first), never for reading public articles or docs.
 
 ## When a read fails
 

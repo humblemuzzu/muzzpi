@@ -57,12 +57,13 @@ s.pop("seasonalThemesOptIn", None)
 perm = s.setdefault("permissions", {})
 allow = perm.setdefault("allow", [])
 deny = perm.setdefault("deny", [])
-for rule in ["command(*)", "read_file(*)", f"write_file({home})", "execute_url(*)", "mcp(*)"]:
+for rule in ["command(*)", "read_file(*)", f"write_file({home})", "mcp(*)"]:
     if rule not in allow:
         allow.append(rule)
-if "read_url(*)" in allow:
-    allow.remove("read_url(*)")
-for rule in ["command(rm -rf /)", "command(rm -rf ~)", "command(git push --force)", "command(git push -f)", f"write_file({home}/.ssh)", "read_url(*)"]:
+for rule in ["read_url(*)", "execute_url(*)"]:
+    if rule in allow:
+        allow.remove(rule)
+for rule in ["command(rm -rf /)", "command(rm -rf ~)", "command(git push --force)", "command(git push -f)", f"write_file({home}/.ssh)", "read_url(*)", "execute_url(*)"]:
     if rule not in deny:
         deny.append(rule)
 p.write_text(json.dumps(s, indent=2) + "\n")
@@ -98,6 +99,48 @@ fi
 cp "$HERE/rules/web-reading.md" "$HOME/.gemini/config/rules/web-reading.md"
 echo "web rule     ~/.gemini/config/rules/web-reading.md"
 command -v crawl >/dev/null || echo "note: the crawl CLI is not on PATH; install it from https://docs.crawlapi.dev/cli, then run: crawl login"
+
+if [ -d "$HERE/skills/paper-chrome" ]; then
+    mkdir -p "$HOME/.gemini/config/skills/paper-chrome/scripts"
+    cp "$HERE/skills/paper-chrome/SKILL.md" "$HOME/.gemini/config/skills/paper-chrome/SKILL.md"
+    cp "$HERE/skills/paper-chrome/scripts/render_font.py" "$HOME/.gemini/config/skills/paper-chrome/scripts/render_font.py"
+    echo "skill        ~/.gemini/config/skills/paper-chrome"
+fi
+PAPER_BIN="$HOME/.paper/bin/paper"
+python3 - "$MCP" "$PAPER_BIN" <<'PY'
+import json, os, pathlib, sys
+p, paper_bin = pathlib.Path(sys.argv[1]), sys.argv[2]
+text = p.read_text() if p.exists() else ""
+cfg = json.loads(text) if text.strip() else {}
+servers = cfg.setdefault("mcpServers", {})
+changed = []
+if os.access(paper_bin, os.X_OK) and "paper" not in servers:
+    servers["paper"] = {"command": paper_bin, "args": ["mcp"], "disabled": False}
+    changed.append("paper")
+if "chrome-devtools" not in servers:
+    servers["chrome-devtools"] = {
+        "command": "npx",
+        "cwd": "/tmp",
+        "args": [
+            "-y",
+            "chrome-devtools-mcp@1.14.0",
+            "--isolated",
+            "--no-usage-statistics",
+            "--no-performance-crux",
+        ],
+        "env": {
+            "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",
+            "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1",
+            "CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY": "1",
+        },
+        "disabled": False,
+    }
+    changed.append("chrome-devtools")
+if changed:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(cfg, indent=2) + "\n")
+    print(f"mcp servers  {p} (+{', '.join(changed)})")
+PY
 
 cp "$HERE/rules/response-format.md" "$HOME/.gemini/config/rules/response-format.md"
 cp "$HERE/rules/where-answers-go.md" "$HOME/.gemini/config/rules/where-answers-go.md"

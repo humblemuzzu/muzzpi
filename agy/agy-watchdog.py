@@ -56,6 +56,7 @@ SAFE_SUBSTRINGS = (
     "/.gemini/config/hooks/",
     "herdr-agent-state.sh",
     "chrome-devtools-mcp",
+    "/.paper/bin/paper",
     "antigravity-cli/bin/",
 )
 BRAIN_DIRS = (

@@ -51,8 +51,8 @@ safe to run again.
 | `agentMode` | `accept-edits` | File edits apply without a diff prompt |
 | `artifactReviewPolicy` | `always-proceed` | It does not stop to wait for plan approval |
 | `allowNonWorkspaceAccess` | `true` | It can work on files outside the folder you started in |
-| allow rules | `command(*)`, `read_file(*)`, `write_file(<home>)`, `execute_url(*)`, `mcp(*)` | A backup for the setting above, in case one path skips it |
-| deny rules | `rm -rf /`, `rm -rf ~`, `git push --force`, `git push -f`, writes to `~/.ssh`, `read_url(*)` | Always blocked, no matter what; `read_url(*)` turns off `agy`'s own page reader (below) |
+| allow rules | `command(*)`, `read_file(*)`, `write_file(<home>)`, `mcp(*)` | A backup for the setting above, in case one path skips it |
+| deny rules | `rm -rf /`, `rm -rf ~`, `git push --force`, `git push -f`, writes to `~/.ssh`, `read_url(*)`, `execute_url(*)` | Always blocked, no matter what; `read_url(*)` turns off `agy`'s own page reader and `execute_url(*)` blocks the built-in browser subagent in favor of our isolated `chrome-devtools` MCP |
 | `notifications` | `true` | A desktop notification when it finishes or needs you |
 | `altScreenMode` | `always` | Full-screen mode: mouse scroll, click to expand, prompt pinned at the bottom |
 | `queuedMessages` | `send-immediately` | What you type while it works goes in right away (`Alt+M` queues one instead) |
@@ -185,6 +185,25 @@ pages.
 
 To undo it: delete `web-reading.md` and move `read_url(*)` from **Deny** to
 **Allow** in `/permissions`.
+
+## Paper Design and isolated Chrome DevTools MCP
+
+The script installs the `paper-chrome` skill (with its `render_font.py` SVG
+outline helper) to `~/.gemini/config/skills/paper-chrome/` and merges two stdio
+MCP servers into `~/.gemini/config/mcp_config.json` without overwriting any
+existing entries:
+
+- **`paper`**: local stdio relay (`~/.paper/bin/paper mcp`), added automatically
+  when Paper Desktop's CLI is present.
+- **`chrome-devtools`**: isolated `chrome-devtools-mcp@1.14.0` (`--isolated`,
+  telemetry off, `cwd: "/tmp"`) so `agy` can inspect live DOM, computed CSS,
+  fonts, assets, and screenshots without touching your personal Chrome profile.
+
+Antigravity lazy-loads MCP tool schemas on disk by default, so these add almost
+no token overhead when unused. `execute_url(*)` is denied in `settings.json` and
+`web-reading.md` routes browser UI/DOM/screenshot work to `chrome-devtools` so
+`agy` uses this isolated Chrome instead of its built-in `/browser` subagent. Run
+`/mcp` inside `agy` to restart, disable, or re-enable either server.
 
 ## Readable replies
 

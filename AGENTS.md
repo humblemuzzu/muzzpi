@@ -12,7 +12,7 @@ sets up Google's Antigravity CLI and shares nothing with `pi-setup/`: **`agy/rul
 its tools** (the base setup works without pi); everything that runs pi lives in `agy/workers/` (`--with-workers`). Never
 hand agy's OAuth to another tool or use agy as a raw model proxy (Antigravity terms §6); `agy -p` as a subagent is allowed. `opencode/`
 (`./install.sh opencode`) is likewise separate. agy reads public pages only with the `crawl` CLI (its MCP sign-in did
-not survive sessions) and denies `read_url(*)`; OpenCode uses crawlapi's hosted MCP (OAuth) and denies `webfetch` by
+not survive sessions), denies `read_url(*)` and `execute_url(*)` (routing browser work to our isolated `chrome-devtools` MCP instead of `/browser`); OpenCode uses crawlapi's hosted MCP (OAuth) and denies `webfetch` by
 permission and by policy (its `explore` agent re-allows it after user rules). agy's reply format is a rule plus a
 `PreInvocation` hook re-sent each turn: a rule alone fades in long conversations. OpenCode's rule goes in `instructions`, never a global `AGENTS.md`, which would
 stop it reading `~/.claude/CLAUDE.md`. README.md is the public pitch; keep its numbers true when the facts change.
