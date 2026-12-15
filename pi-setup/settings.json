@@ -42,9 +42,6 @@
   ],
   "enabledModels": [
     "deepseek/deepseek-flash",
-    "deepseek/deepseek-v4-pro",
-    "river/deepseek-ai/DeepSeek-V4.1-Flash",
-    "openrouter/z-ai/glm-5.3-flash",
     "ollama/inkling-2-mini:26b-a5b-nvfp4"
   ],
   "steeringMode": "all",

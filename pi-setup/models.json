@@ -169,11 +169,11 @@
             "xhigh": "max",
             "max": "max"
           },
-          "cost": { "input": 3, "output": 8, "cacheRead": 0.3, "cacheWrite": 0 }
+          "cost": { "input": 2.8, "output": 8, "cacheRead": 0.28, "cacheWrite": 0 }
         },
         {
-          "id": "deepseek-v4.1-flash-1017-uncensored",
-          "name": "DeepSeek V4.1 Flash 1017 Uncensored — 1M ctx",
+          "id": "deepseek-v4.1-flash-1214-uncensored",
+          "name": "DeepSeek V4.1 Flash 1214 Uncensored — 1M ctx",
           "inputLimits": { "maxRequestBytes": 67108864 },
           "reasoning": true,
           "input": ["text", "image"],
@@ -188,7 +188,7 @@
             "xhigh": "max",
             "max": "max"
           },
-          "cost": { "input": 0.24, "output": 0.9, "cacheRead": 0.032, "cacheWrite": 0 }
+          "cost": { "input": 0.24, "output": 0.9, "cacheRead": 0.038, "cacheWrite": 0 }
         },
         {
           "id": "glm-5.3-uncensored",
@@ -229,6 +229,25 @@
           "cost": { "input": 0.24, "output": 1, "cacheRead": 0.06, "cacheWrite": 0 }
         },
         {
+          "id": "qwen4-35b-a3b-uncensored",
+          "name": "Qwen4 35B A3B Uncensored — 1M ctx",
+          "inputLimits": { "maxRequestBytes": 67108864 },
+          "reasoning": true,
+          "input": ["text", "image"],
+          "contextWindow": 1048576,
+          "maxTokens": 131072,
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": null,
+            "low": "low",
+            "medium": "high",
+            "high": "high",
+            "xhigh": "max",
+            "max": "max"
+          },
+          "cost": { "input": 0.1, "output": 0.3, "cacheRead": 0.012, "cacheWrite": 0 }
+        },
+        {
           "id": "hy4-uncensored",
           "name": "Hy4 Uncensored — 1M ctx",
           "inputLimits": { "maxRequestBytes": 67108864 },
@@ -264,7 +283,7 @@
             "xhigh": "max",
             "max": "max"
           },
-          "cost": { "input": 1, "output": 3, "cacheRead": 0.03, "cacheWrite": 0 }
+          "cost": { "input": 1.2, "output": 3.6, "cacheRead": 0.036, "cacheWrite": 0 }
         },
         {
           "id": "kimi-k3.1-pro",
@@ -302,7 +321,7 @@
             "xhigh": "max",
             "max": "max"
           },
-          "cost": { "input": 0.02, "output": 0.16, "cacheRead": 0.004, "cacheWrite": 0 }
+          "cost": { "input": 0.032, "output": 0.2, "cacheRead": 0.0044, "cacheWrite": 0 }
         }
       ]
     },

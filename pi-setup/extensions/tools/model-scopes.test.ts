@@ -43,14 +43,14 @@ function picker(available: string[]) {
 	return c;
 }
 
-test("one Tab stop per scope, each listing exactly its own ids", () => {
+test("one Tab stop per scope, each listing exactly its own ids in listed order", () => {
 	const c = picker(ALL);
 	expect(c.scopeNames).toEqual(Object.keys(SCOPES));
 	for (const [name, ids] of Object.entries(SCOPES)) {
 		c.setScope(name);
 		expect(c.scope).toBe(name);
-		const shown = c.filteredModels.map((item: any) => `${item.provider}/${item.id}`).sort();
-		expect(shown).toEqual([...ids].sort());
+		const shown = c.filteredModels.map((item: any) => `${item.provider}/${item.id}`);
+		expect(shown).toEqual(ids);
 	}
 });
 

@@ -11,8 +11,8 @@ import { keyDisplayText, keyHint } from "./keybinding-hints.js";
 const MAX_VISIBLE = 10;
 // LOCAL PATCH (muzzpi): named model scopes, read from <agent dir>/model-scopes.json as
 // {"<tab>": ["provider/model", ...]}. Each tab with listed models follows "scoped" in Tab's
-// cycle. Without the file the picker has stock's two scopes; the old single-list
-// opencode-scope.json still works as the "opencode" tab.
+// cycle, in the order listed. Without the file the picker has stock's two scopes; the old
+// single-list opencode-scope.json still works as the "opencode" tab.
 const MODEL_SCOPES = (() => {
     const scopes = new Map();
     const read = (name) => {
@@ -153,8 +153,9 @@ export class ModelSelectorComponent extends Container {
         }));
         this.scopeModelItems = new Map();
         this.scopeNames = [];
+        const byKey = new Map(this.allModels.map((item) => [`${item.provider}/${item.id}`, item]));
         for (const [name, ids] of MODEL_SCOPES) {
-            const items = this.allModels.filter((item) => ids.has(`${item.provider}/${item.id}`));
+            const items = [...ids].map((key) => byKey.get(key)).filter(Boolean);
             this.scopeModelItems.set(name, items);
             if (items.length > 0)
                 this.scopeNames.push(name);
