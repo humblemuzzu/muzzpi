@@ -8,12 +8,13 @@ import {
 	openSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	readSync,
 	renameSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 export type Scope = "project" | "harness";
 export type Kind = "idea" | "bug" | "dislike";
@@ -133,8 +134,26 @@ function git(cwd: string, args: string[]): Promise<string | undefined> {
 	});
 }
 
+/** `git rev-parse --show-toplevel` without spawning git: walk up to the nearest `.git`. */
+function findGitRoot(cwd: string): string | undefined {
+	let dir: string;
+	try {
+		dir = realpathSync(cwd);
+	} catch {
+		return undefined;
+	}
+	for (;;) {
+		if (existsSync(join(dir, ".git"))) return dir;
+		const parent = dirname(dir);
+		if (parent === dir) return undefined;
+		dir = parent;
+	}
+}
+
 export async function resolveWhere(cwd: string, withCode = true): Promise<Where> {
-	const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
+	// git's own discovery overrides (env vars, ceilings) still go through git; the plain case is a walk
+	const envGit = ["GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"].some((name) => process.env[name] !== undefined);
+	const top = envGit ? await git(cwd, ["rev-parse", "--show-toplevel"]) : findGitRoot(cwd);
 	const root = top || cwd;
 	const where: Where = { cwd, root, project: basename(root) || root, isHarness: existsSync(join(root, HARNESS_MARKER)) };
 	if (!top || !withCode) return where;

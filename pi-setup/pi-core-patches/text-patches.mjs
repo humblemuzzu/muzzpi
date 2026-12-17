@@ -407,6 +407,326 @@ export const PATCHES = [
 			],
 		],
 	},
+	{
+		id: "skill-frontmatter-cache",
+		what: "startup: cache each skill's parsed YAML frontmatter on disk by size+mtime so a new process skips the YAML parser (~5 ms)",
+		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
+		package: "@earendil-works/pi-coding-agent",
+		file: "dist/core/skills.js",
+		stock: "42f923888261e538f255f7205d570553054dee0d8fecba6a25b666cf4b5c1e2c",
+		edits: [
+			[
+				"import { existsSync, readdirSync, readFileSync, statSync } from \"fs\";",
+				"import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from \"fs\"; // LOCAL PATCH (muzzpi)",
+			],
+			[
+				"function loadSkillFromFile(filePath, source) {",
+				String.raw`// LOCAL PATCH (muzzpi): parse each skill's YAML frontmatter once; the parsed value is
+// cached per file (size + mtime) in <agent dir>/cache/skills-frontmatter.json so a new
+// process skips the YAML parser for unchanged skills. Any cache problem falls back to parsing.
+const SKILL_FRONTMATTER_CACHE_VERSION = 1;
+let skillFrontmatterCache;
+function skillFrontmatterCacheFile() {
+    return join(getAgentDir(), "cache", "skills-frontmatter.json");
+}
+function loadSkillFrontmatterCache() {
+    if (skillFrontmatterCache !== undefined)
+        return skillFrontmatterCache;
+    skillFrontmatterCache = { files: {}, dirty: false };
+    try {
+        const parsed = JSON.parse(readFileSync(skillFrontmatterCacheFile(), "utf8"));
+        if (parsed && parsed.version === SKILL_FRONTMATTER_CACHE_VERSION && parsed.files && typeof parsed.files === "object")
+            skillFrontmatterCache = { files: parsed.files, dirty: false };
+    }
+    catch { }
+    return skillFrontmatterCache;
+}
+function saveSkillFrontmatterCache() {
+    const cache = loadSkillFrontmatterCache();
+    if (!cache.dirty)
+        return;
+    try {
+        const file = skillFrontmatterCacheFile();
+        mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+        const tmp = file + "." + process.pid + ".tmp";
+        writeFileSync(tmp, JSON.stringify({ version: SKILL_FRONTMATTER_CACHE_VERSION, files: cache.files }), { mode: 0o600 });
+        renameSync(tmp, file);
+        cache.dirty = false;
+    }
+    catch { }
+}
+function loadSkillFromFile(filePath, source) {`,
+			],
+			[
+				String.raw`    let rawContent;
+    try {
+        rawContent = readFileSync(filePath, "utf-8");
+    }
+    catch (error) {
+        const message = error instanceof Error ? error.message : "failed to read skill file";
+        diagnostics.push({ type: "warning", message, path: filePath });
+        return { skill: null, diagnostics };
+    }
+    let frontmatter;
+    try {
+        ({ frontmatter } = parseFrontmatter(rawContent));
+    }
+    catch (error) {
+        if (isDeclaredSkill) {
+            const message = error instanceof Error ? error.message : "failed to parse skill file";
+            diagnostics.push({ type: "warning", message, path: filePath });
+        }
+        return { skill: null, diagnostics };
+    }`,
+				String.raw`    const cache = loadSkillFrontmatterCache();
+    let cacheStats;
+    try {
+        cacheStats = statSync(filePath);
+    }
+    catch { }
+    const cacheRow = cacheStats ? cache.files[filePath] : undefined;
+    let frontmatter;
+    if (cacheRow && cacheRow.size === cacheStats.size && cacheRow.mtimeMs === cacheStats.mtimeMs) {
+        frontmatter = cacheRow.frontmatter ?? {};
+    }
+    else {
+        let rawContent;
+        try {
+            rawContent = readFileSync(filePath, "utf-8");
+        }
+        catch (error) {
+            const message = error instanceof Error ? error.message : "failed to read skill file";
+            diagnostics.push({ type: "warning", message, path: filePath });
+            return { skill: null, diagnostics };
+        }
+        try {
+            ({ frontmatter } = parseFrontmatter(rawContent));
+        }
+        catch (error) {
+            if (cacheStats && cache.files[filePath]) {
+                delete cache.files[filePath];
+                cache.dirty = true;
+            }
+            if (isDeclaredSkill) {
+                const message = error instanceof Error ? error.message : "failed to parse skill file";
+                diagnostics.push({ type: "warning", message, path: filePath });
+            }
+            return { skill: null, diagnostics };
+        }
+        if (cacheStats && frontmatter && typeof frontmatter === "object") {
+            cache.files[filePath] = { size: cacheStats.size, mtimeMs: cacheStats.mtimeMs, frontmatter };
+            cache.dirty = true;
+        }
+    }`,
+			],
+			[
+				String.raw`export function loadSkillsFromDir(options) {
+    const { dir, source } = options;
+    return loadSkillsFromDirInternal(dir, source, true);
+}`,
+				String.raw`export function loadSkillsFromDir(options) {
+    const { dir, source } = options;
+    const result = loadSkillsFromDirInternal(dir, source, true);
+    saveSkillFrontmatterCache();
+    return result;
+}`,
+			],
+			[
+				String.raw`    return {
+        skills: Array.from(skillMap.values()),
+        diagnostics: [...allDiagnostics, ...collisionDiagnostics],
+    };`,
+				String.raw`    saveSkillFrontmatterCache();
+    return {
+        skills: Array.from(skillMap.values()),
+        diagnostics: [...allDiagnostics, ...collisionDiagnostics],
+    };`,
+			],
+		],
+	},
+	{
+		id: "frozen-model-store-read",
+		what: "startup: return the (deep-frozen) stored catalog entry from FileModelsStore.read instead of structuredClone-ing it on every start (~5 ms, first clone also pays structuredClone setup)",
+		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
+		package: "@earendil-works/pi-coding-agent",
+		file: "dist/core/models-store.js",
+		stock: "acef4e29470ea2ed5adc4f8e8d4981e9214c79ebf4e7eba4ad705ff81da68ed4",
+		edits: [
+			[
+				"export class FileModelsStore {",
+				String.raw`// LOCAL PATCH (muzzpi): stored catalog rows are deep-frozen when loaded so read() can share
+// them; any accidental mutation throws instead of corrupting the cached catalog.
+function deepFreezeModelStoreData(value) {
+    if (typeof value !== "object" || value === null || Object.isFrozen(value))
+        return value;
+    for (const child of Object.values(value))
+        deepFreezeModelStoreData(child);
+    return Object.freeze(value);
+}
+export class FileModelsStore {`,
+			],
+			[
+				String.raw`    updateReadState(readState, data, revision) {
+        readState.data = data;
+        readState.revision = revision;
+    }`,
+				String.raw`    updateReadState(readState, data, revision) {
+        readState.data = deepFreezeModelStoreData(data); // LOCAL PATCH (muzzpi)
+        readState.revision = revision;
+    }`,
+			],
+			[
+				String.raw`    async read(providerId, options) {
+        const entry = (await this.readLatest(this.readState, options))[providerId];
+        options?.signal?.throwIfAborted();
+        return entry ? structuredClone(entry) : undefined;
+    }`,
+				String.raw`    async read(providerId, options) {
+        // LOCAL PATCH (muzzpi): the stored catalog is frozen in updateReadState; hand out the
+        // frozen entry instead of cloning the whole catalog on every startup
+        const entry = (await this.readLatest(this.readState, options))[providerId];
+        options?.signal?.throwIfAborted();
+        return entry;
+    }`,
+			],
+		],
+	},
+	{
+		id: "prompt-frontmatter-cache",
+		what: "startup: cache each prompt template's parsed frontmatter+body on disk by size+mtime so a new process skips the YAML parser (and its first-call init) entirely when skills are cached too",
+		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
+		package: "@earendil-works/pi-coding-agent",
+		file: "dist/core/prompt-templates.js",
+		stock: "b99a3882ebdefd5b61b7d91a1a77b1a110baf60a8ed204e008e267e604a18b2d",
+		edits: [
+			[
+				"import { existsSync, readdirSync, readFileSync, statSync } from \"fs\";",
+				"import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from \"fs\"; // LOCAL PATCH (muzzpi)",
+			],
+			[
+				"import { CONFIG_DIR_NAME } from \"../config.js\";",
+				"import { CONFIG_DIR_NAME, getAgentDir } from \"../config.js\"; // LOCAL PATCH (muzzpi)",
+			],
+			[
+				"function loadTemplateFromFile(filePath, sourceInfo) {",
+				String.raw`// LOCAL PATCH (muzzpi): cache each prompt template's parsed frontmatter and body per file
+// (size + mtime) in <agent dir>/cache/prompt-frontmatter.json, so a new process skips the
+// YAML parser for unchanged files. Any cache problem falls back to parsing.
+const PROMPT_FRONTMATTER_CACHE_VERSION = 1;
+let promptFrontmatterCache;
+function promptFrontmatterCacheFile() {
+    return join(getAgentDir(), "cache", "prompt-frontmatter.json");
+}
+function loadPromptFrontmatterCache() {
+    if (promptFrontmatterCache !== undefined)
+        return promptFrontmatterCache;
+    promptFrontmatterCache = { files: {}, dirty: false };
+    try {
+        const parsed = JSON.parse(readFileSync(promptFrontmatterCacheFile(), "utf8"));
+        if (parsed && parsed.version === PROMPT_FRONTMATTER_CACHE_VERSION && parsed.files && typeof parsed.files === "object")
+            promptFrontmatterCache = { files: parsed.files, dirty: false };
+    }
+    catch { }
+    return promptFrontmatterCache;
+}
+function savePromptFrontmatterCache() {
+    const cache = loadPromptFrontmatterCache();
+    if (!cache.dirty)
+        return;
+    try {
+        const file = promptFrontmatterCacheFile();
+        mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+        const tmp = file + "." + process.pid + ".tmp";
+        writeFileSync(tmp, JSON.stringify({ version: PROMPT_FRONTMATTER_CACHE_VERSION, files: cache.files }), { mode: 0o600 });
+        renameSync(tmp, file);
+        cache.dirty = false;
+    }
+    catch { }
+}
+function loadTemplateFromFile(filePath, sourceInfo) {`,
+			],
+			[
+				String.raw`    const diagnostics = [];
+    let rawContent;
+    try {
+        rawContent = readFileSync(filePath, "utf-8");
+    }
+    catch (error) {
+        const message = error instanceof Error ? error.message : "failed to read prompt template file";
+        diagnostics.push({ type: "warning", message, path: filePath });
+        return { template: null, diagnostics };
+    }
+    let frontmatter;
+    let body;
+    try {
+        ({ frontmatter, body } = parseFrontmatter(rawContent));
+    }
+    catch (error) {
+        const message = error instanceof Error ? error.message : "failed to parse prompt template file";
+        diagnostics.push({ type: "warning", message, path: filePath });
+        return { template: null, diagnostics };
+    }`,
+				String.raw`    const diagnostics = [];
+    const cache = loadPromptFrontmatterCache();
+    let cacheStats;
+    try {
+        cacheStats = statSync(filePath);
+    }
+    catch { }
+    const cacheRow = cacheStats ? cache.files[filePath] : undefined;
+    let frontmatter;
+    let body;
+    if (cacheRow && cacheRow.size === cacheStats.size && cacheRow.mtimeMs === cacheStats.mtimeMs && typeof cacheRow.body === "string") {
+        frontmatter = cacheRow.frontmatter ?? {};
+        body = cacheRow.body;
+    }
+    else {
+        let rawContent;
+        try {
+            rawContent = readFileSync(filePath, "utf-8");
+        }
+        catch (error) {
+            const message = error instanceof Error ? error.message : "failed to read prompt template file";
+            diagnostics.push({ type: "warning", message, path: filePath });
+            return { template: null, diagnostics };
+        }
+        try {
+            ({ frontmatter, body } = parseFrontmatter(rawContent));
+        }
+        catch (error) {
+            if (cacheStats && cache.files[filePath]) {
+                delete cache.files[filePath];
+                cache.dirty = true;
+            }
+            const message = error instanceof Error ? error.message : "failed to parse prompt template file";
+            diagnostics.push({ type: "warning", message, path: filePath });
+            return { template: null, diagnostics };
+        }
+        if (cacheStats && frontmatter && typeof frontmatter === "object" && typeof body === "string") {
+            cache.files[filePath] = { size: cacheStats.size, mtimeMs: cacheStats.mtimeMs, frontmatter, body };
+            cache.dirty = true;
+        }
+    }`,
+			],
+			[
+				String.raw`        catch (error) {
+            const message = error instanceof Error ? error.message : "failed to read prompt template path";
+            diagnostics.push({ type: "warning", message, path: resolvedPath });
+        }
+    }
+    return { templates, diagnostics };
+}`,
+				String.raw`        catch (error) {
+            const message = error instanceof Error ? error.message : "failed to read prompt template path";
+            diagnostics.push({ type: "warning", message, path: resolvedPath });
+        }
+    }
+    savePromptFrontmatterCache();
+    return { templates, diagnostics };
+}`,
+			],
+		],
+	},
 ];
 
 const PI_PACKAGE = "@earendil-works/pi-coding-agent";

@@ -6,7 +6,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -161,5 +162,105 @@ describe("first-line-migrations: top-level .jsonl files are judged by their firs
 		expect(readdirSync(movedDir)).toEqual(["session.jsonl"]);
 		expect(readFileSync(join(movedDir, "session.jsonl"), "utf8")).toContain(JSON.stringify(cwd));
 		expect(readdirSync(join(agent, "sessions", "--tmp-other--"))).toEqual(["huge-header.jsonl"]);
+	});
+});
+
+describe("skill-frontmatter-cache: a parsed SKILL.md is reused until the file changes, and matches a cold parse", () => {
+	const SKILLS = join(PI_PKG, "dist", "core", "skills.js");
+	const run = (agentDir: string, skillDir: string) => {
+		const script = `import { loadSkills } from ${JSON.stringify(pathToFileURL(SKILLS).href)}; const r = loadSkills({ cwd: ${JSON.stringify(agentDir)}, agentDir: ${JSON.stringify(agentDir)}, skillPaths: [${JSON.stringify(skillDir)}], includeDefaults: false }); process.stdout.write(JSON.stringify({ skills: r.skills.map((s) => ({ name: s.name, description: s.description, file: s.filePath, disable: s.disableModelInvocation })), diagnostics: r.diagnostics }));`;
+		const out = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { ...process.env, PI_CODING_AGENT_DIR: agentDir } });
+		expect(out.status).toBe(0);
+		return out.stdout.trim();
+	};
+	const cold = (skillDir: string) => {
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), "skill-cold-")));
+		dirs.push(dir);
+		return run(dir, skillDir);
+	};
+	test("hit, edit and broken frontmatter all read exactly as a cold process reads", () => {
+		const warm = realpathSync(mkdtempSync(join(tmpdir(), "skill-warm-")));
+		const skillDir = realpathSync(mkdtempSync(join(tmpdir(), "skill-dir-")));
+		dirs.push(warm, skillDir);
+		const file = join(skillDir, "SKILL.md");
+		writeFileSync(file, "---\nname: alpha\ndescription: first description\n---\nbody one\n");
+		const first = run(warm, skillDir);
+		expect(first).toBe(cold(skillDir));
+		expect(first).toContain("first description");
+		const cacheFile = join(warm, "cache", "skills-frontmatter.json");
+		expect(existsSync(cacheFile)).toBe(true);
+		const wroteAt = statSync(cacheFile).mtimeMs;
+		expect(run(warm, skillDir)).toBe(first);
+		expect(statSync(cacheFile).mtimeMs).toBe(wroteAt);
+		writeFileSync(file, "---\nname: alpha\ndescription: second description\n---\nbody two\n");
+		const edited = run(warm, skillDir);
+		expect(edited).toBe(cold(skillDir));
+		expect(edited).toContain("second description");
+		writeFileSync(file, "---\nname: alpha\ndescription: [unclosed\n---\nbody\n");
+		expect(run(warm, skillDir)).toBe(cold(skillDir));
+	});
+});
+
+describe("prompt-frontmatter-cache: a parsed /prompt template is reused until the file changes, and matches a cold parse", () => {
+	const PROMPTS = join(PI_PKG, "dist", "core", "prompt-templates.js");
+	const run = (agentDir: string) => {
+		const script = `import { loadPromptTemplates } from ${JSON.stringify(pathToFileURL(PROMPTS).href)}; const r = loadPromptTemplates({ cwd: ${JSON.stringify(agentDir)}, agentDir: ${JSON.stringify(agentDir)}, promptPaths: [], includeDefaults: true }); process.stdout.write(JSON.stringify(r));`;
+		const out = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { ...process.env, PI_CODING_AGENT_DIR: agentDir } });
+		expect(out.status).toBe(0);
+		return out.stdout.trim().split(agentDir).join("<AGENT>");
+	};
+	const cold = (content: string) => {
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), "prompt-cold-")));
+		dirs.push(dir);
+		mkdirSync(join(dir, "prompts"), { recursive: true });
+		writeFileSync(join(dir, "prompts", "ship.md"), content);
+		return run(dir);
+	};
+	test("hit, edit and broken frontmatter all read exactly as a cold process reads", () => {
+		const warm = realpathSync(mkdtempSync(join(tmpdir(), "prompt-warm-")));
+		dirs.push(warm);
+		mkdirSync(join(warm, "prompts"), { recursive: true });
+		const file = join(warm, "prompts", "ship.md");
+		const v1 = "---\ndescription: ship it\nargument-hint: \"<plan>\"\n---\nShip $@ now\n";
+		writeFileSync(file, v1);
+		const first = run(warm);
+		expect(first).toBe(cold(v1));
+		expect(first).toContain("Ship $@ now");
+		const cacheFile = join(warm, "cache", "prompt-frontmatter.json");
+		expect(existsSync(cacheFile)).toBe(true);
+		const wroteAt = statSync(cacheFile).mtimeMs;
+		expect(run(warm)).toBe(first);
+		expect(statSync(cacheFile).mtimeMs).toBe(wroteAt);
+		const v2 = "---\ndescription: ship it twice\n---\nShip $@ twice\n";
+		writeFileSync(file, v2);
+		const edited = run(warm);
+		expect(edited).toBe(cold(v2));
+		expect(edited).toContain("twice");
+		const broken = "---\ndescription: [unclosed\n---\nbody\n";
+		writeFileSync(file, broken);
+		expect(run(warm)).toBe(cold(broken));
+	});
+});
+
+describe("frozen-model-store-read: FileModelsStore.read shares the frozen stored entry", () => {
+	test("reads are frozen, identical across calls, and writes still replace them", async () => {
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), "models-store-")));
+		dirs.push(dir);
+		const store = join(dir, "models-store.json");
+		const entry = { models: [{ id: "m1", provider: "p", api: "openai-completions", name: "One" }], checkedAt: 42 };
+		writeFileSync(store, JSON.stringify({ p: entry }, null, 2));
+		const { FileModelsStore } = await import(pathToFileURL(join(PI_PKG, "dist", "core", "models-store.js")).href);
+		const fsStore = new FileModelsStore(store);
+		const first = await fsStore.read("p");
+		expect(first).toEqual(entry);
+		expect(Object.isFrozen(first)).toBe(true);
+		expect(Object.isFrozen(first.models[0])).toBe(true);
+		expect(() => { (first as { checkedAt: number }).checkedAt = 1; }).toThrow();
+		expect(await fsStore.read("p")).toBe(first);
+		expect(await fsStore.read("missing")).toBeUndefined();
+		await fsStore.write("p", { models: [], checkedAt: 43 });
+		const rewritten = await fsStore.read("p");
+		expect(rewritten).toEqual({ models: [], checkedAt: 43 });
+		expect(Object.isFrozen(rewritten)).toBe(true);
 	});
 });

@@ -79,10 +79,15 @@ describe("resolveWhere", () => {
 		expect((await resolveWhere(root)).dirty).toBe(true);
 	});
 
-	test("without code details it runs one git call and reports only the place", async () => {
+	test("without code details it runs no git: the root comes from walking up to .git", async () => {
 		const root = gitRepo("photos");
-		const where = await resolveWhere(root, false);
-		expect(where).toEqual({ cwd: root, root, project: "photos", isHarness: false });
+		const path = process.env.PATH;
+		process.env.PATH = "";
+		try {
+			expect(await resolveWhere(join(root, "src"), false)).toEqual({ cwd: join(root, "src"), root, project: "photos", isHarness: false });
+		} finally {
+			process.env.PATH = path;
+		}
 	});
 
 	test("the harness is the repo that holds this extension's source", async () => {

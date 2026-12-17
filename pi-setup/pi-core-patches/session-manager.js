@@ -1,7 +1,7 @@
 import { getCurrentSystemMessage, uuidv7, } from "@earendil-works/pi-ai";
-import { randomUUID } from "crypto";
+import { randomUUID, createHash } from "crypto";
 import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync, writeFileSync, } from "fs";
-import { open, readdir, stat } from "fs/promises";
+import { mkdir, open, readdir, readFile, rename, stat, writeFile } from "fs/promises";
 import { basename, dirname, join } from "path";
 import { createInterface } from "readline";
 import { StringDecoder } from "string_decoder";
@@ -511,6 +511,52 @@ function keepSessionInfoCache() {
     sessionInfoCacheTimer = setTimeout(() => sessionInfoCache.clear(), SESSION_INFO_CACHE_MS);
     sessionInfoCacheTimer.unref?.();
 }
+// The same rows are also kept on disk, one JSON file per session directory under
+// <agent dir>/cache/session-info. A row is used only while its file's size and mtime
+// match, so a stale cache can never change what a list shows; it only saves re-reading
+// every session file in a new process.
+const SESSION_INFO_DISK_VERSION = 1;
+const sessionInfoDiskCache = new Map();
+function sessionInfoDiskFile(dir) {
+    return join(getDefaultAgentDir(), "cache", "session-info", createHash("sha1").update(dir).digest("hex").slice(0, 16) + ".json");
+}
+function loadSessionInfoRows(dir) {
+    let state = sessionInfoDiskCache.get(dir);
+    if (!state) {
+        state = { rows: new Map(), dirty: false, ready: null };
+        sessionInfoDiskCache.set(dir, state);
+        state.ready = (async () => {
+            try {
+                const parsed = JSON.parse(await readFile(sessionInfoDiskFile(dir), "utf8"));
+                if (parsed?.version === SESSION_INFO_DISK_VERSION && Array.isArray(parsed.files)) {
+                    for (const row of parsed.files) {
+                        if (row && typeof row.path === "string" && typeof row.size === "number" && typeof row.mtimeMs === "number" && row.info && typeof row.info.id === "string") {
+                            row.info.created = new Date(row.info.created);
+                            row.info.modified = new Date(row.info.modified);
+                            state.rows.set(row.path, row);
+                        }
+                    }
+                }
+            }
+            catch { }
+            return state;
+        })();
+    }
+    return state.ready;
+}
+async function saveSessionInfoRows(dir, state) {
+    if (!state.dirty)
+        return;
+    try {
+        const target = sessionInfoDiskFile(dir);
+        await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+        const tmp = target + "." + process.pid + ".tmp";
+        await writeFile(tmp, JSON.stringify({ version: SESSION_INFO_DISK_VERSION, files: [...state.rows.values()] }), { mode: 0o600 });
+        await rename(tmp, target);
+        state.dirty = false;
+    }
+    catch { }
+}
 function isToolResultLine(line) {
     if (line[line.length - 1] !== 0x7d || line[line.length - 2] !== 0x7d)
         return false;
@@ -552,15 +598,24 @@ async function* sessionFileLines(filePath, signal) {
         await handle.close();
     }
 }
-async function buildSessionInfo(filePath, signal, fileStats) {
+async function buildSessionInfo(filePath, signal, fileStats, diskState) {
     try {
         keepSessionInfoCache();
         const stats = fileStats ?? (await stat(filePath));
         const cached = sessionInfoCache.get(filePath);
         if (cached && cached.size === stats.size && cached.mtimeMs === stats.mtimeMs)
             return cached.info;
+        const diskRow = diskState?.rows.get(filePath);
+        if (diskRow && diskRow.size === stats.size && diskRow.mtimeMs === stats.mtimeMs) {
+            sessionInfoCache.set(filePath, { size: stats.size, mtimeMs: stats.mtimeMs, info: diskRow.info });
+            return diskRow.info;
+        }
         const info = await readSessionInfo(filePath, signal, stats);
         sessionInfoCache.set(filePath, { size: stats.size, mtimeMs: stats.mtimeMs, info });
+        if (diskState && info) {
+            diskState.rows.set(filePath, { path: filePath, size: stats.size, mtimeMs: stats.mtimeMs, info });
+            diskState.dirty = true;
+        }
         return info;
     }
     catch {
@@ -659,9 +714,9 @@ async function mapWithConcurrency(items, limit, map, signal) {
 function sortSessionInfos(sessions) {
     return sessions.sort((a, b) => b.modified.getTime() - a.modified.getTime());
 }
-function buildSessionInfosWithConcurrency(files, onLoaded, signal) {
+function buildSessionInfosWithConcurrency(files, onLoaded, signal, diskStateFor) {
     return mapWithConcurrency(files, MAX_CONCURRENT_SESSION_INFO_LOADS, async (file, index) => {
-        const info = await buildSessionInfo(file.path, signal, file.stats);
+        const info = await buildSessionInfo(file.path, signal, file.stats, diskStateFor ? diskStateFor(file.path) : undefined);
         onLoaded(info, index);
         return info;
     }, signal);
@@ -676,17 +731,30 @@ async function listSessionsFromDir(dir, onProgress, signal) {
             .filter((file) => file.endsWith(".jsonl"))
             .sort((a, b) => b.localeCompare(a))
             .map((file) => ({ path: join(dir, file) }));
+        const diskState = await loadSessionInfoRows(dir);
+        const present = new Set(files.map((file) => file.path));
+        for (const filePath of diskState.rows.keys()) {
+            if (!present.has(filePath)) {
+                diskState.rows.delete(filePath);
+                diskState.dirty = true;
+            }
+        }
         const total = files.length;
         const partialSessions = [];
         let loaded = 0;
-        const results = await buildSessionInfosWithConcurrency(files, (info) => {
-            loaded++;
-            if (info)
-                partialSessions.push(info);
-            const publishPartial = loaded === 1 || loaded % CURRENT_SESSION_LIST_PUBLISH_INTERVAL === 0 || loaded === files.length;
-            onProgress?.(loaded, total, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
-        }, signal);
-        return results.filter((info) => info !== null);
+        try {
+            const results = await buildSessionInfosWithConcurrency(files, (info) => {
+                loaded++;
+                if (info)
+                    partialSessions.push(info);
+                const publishPartial = loaded === 1 || loaded % CURRENT_SESSION_LIST_PUBLISH_INTERVAL === 0 || loaded === files.length;
+                onProgress?.(loaded, total, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
+            }, signal, () => diskState);
+            return results.filter((info) => info !== null);
+        }
+        finally {
+            await saveSessionInfoRows(dir, diskState);
+        }
     }
     catch {
         signal?.throwIfAborted();
@@ -1595,6 +1663,19 @@ export class SessionManager {
                 }
             }, abortSignal);
             const allFiles = dirFiles.flat();
+            const dirStates = new Map();
+            await mapWithConcurrency(dirs, MAX_CONCURRENT_SESSION_DISCOVERY_LOADS, async (dir) => {
+                dirStates.set(dir, await loadSessionInfoRows(dir));
+            }, abortSignal);
+            const allFilesSet = new Set(allFiles);
+            for (const state of dirStates.values()) {
+                for (const filePath of state.rows.keys()) {
+                    if (!allFilesSet.has(filePath)) {
+                        state.rows.delete(filePath);
+                        state.dirty = true;
+                    }
+                }
+            }
             const candidates = await mapWithConcurrency(allFiles, MAX_CONCURRENT_SESSION_DISCOVERY_LOADS, async (path) => {
                 try {
                     return { path, stats: await stat(path) };
@@ -1609,17 +1690,22 @@ export class SessionManager {
             let loaded = 0;
             let firstCandidateLoaded = false;
             const partialSessions = [];
-            const results = await buildSessionInfosWithConcurrency(candidates, (info, index) => {
-                loaded++;
-                if (index === 0)
-                    firstCandidateLoaded = true;
-                if (info)
-                    partialSessions.push(info);
-                const publishPartial = firstCandidateLoaded &&
-                    (index === 0 || loaded % ALL_SESSION_LIST_PUBLISH_INTERVAL === 0 || loaded === totalFiles);
-                progress?.(loaded, totalFiles, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
-            }, abortSignal);
-            return sortSessionInfos(results.filter((info) => info !== null));
+            try {
+                const results = await buildSessionInfosWithConcurrency(candidates, (info, index) => {
+                    loaded++;
+                    if (index === 0)
+                        firstCandidateLoaded = true;
+                    if (info)
+                        partialSessions.push(info);
+                    const publishPartial = firstCandidateLoaded &&
+                        (index === 0 || loaded % ALL_SESSION_LIST_PUBLISH_INTERVAL === 0 || loaded === totalFiles);
+                    progress?.(loaded, totalFiles, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
+                }, abortSignal, (path) => dirStates.get(dirname(path)));
+                return sortSessionInfos(results.filter((info) => info !== null));
+            }
+            finally {
+                await Promise.all([...dirStates].map(([dir, state]) => saveSessionInfoRows(dir, state)));
+            }
         }
         catch {
             abortSignal?.throwIfAborted();

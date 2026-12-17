@@ -219,7 +219,7 @@ fi
 
 # ── speed patches (pi-core-patches/text-patches.mjs): pi is correct without them, only slower ──
 if TEXT_PATCHES=$(node "$SCRIPT_DIR/pi-core-patches/text-patches.mjs" --pkg "$PI_PKG" --check 2>&1); then
-    pass "pi speed patches: lean tool rows, first-line migrations, deferred title, single-clone refresh, native extension load"
+    pass "pi speed patches: all $(grep -c '^applied ' <<<"$TEXT_PATCHES") applied (tool rows, migrations, model refresh, native extension load, skill/prompt caches, frozen store)"
 else
     note "pi speed patches missing: $(grep -v '^applied' <<<"$TEXT_PATCHES" | sed 's/  */ /g' | tr '\n' ';')" \
          "node pi-setup/pi-core-patches/text-patches.mjs --pkg '$PI_PKG', then rebuild our bundle (a file pi changed: re-derive its edit there)"

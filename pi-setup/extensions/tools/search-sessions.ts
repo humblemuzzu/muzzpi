@@ -15,6 +15,9 @@ import { type BranchResult, branchesOf, createSlicer, defaultSessionIndex, type 
 
 const MAX_RESULTS = 50;
 const PROGRESS_EVERY_MS = 250;
+const SESSION_READ_CONCURRENCY = 8;
+// ripgrep over every summary file only pays off when many rows are still in play
+const KEYWORD_PREFILTER_MIN_ROWS = 500;
 
 const COLLAPSED_EXCERPTS: Excerpt[] = [{ focus: "head" as const, context: 5 }];
 
@@ -291,19 +294,24 @@ export function createSearchSessionsTool(index: SessionIndex = defaultSessionInd
         });
       }
 
-      if (p.keyword) {
+      if (p.keyword && rows.length > KEYWORD_PREFILTER_MIN_ROWS) {
         const keys = await index.keysContaining(p.keyword, signal);
         if (keys) rows = rows.filter((row) => keys.has(row.key));
       }
 
       const slice = createSlicer();
       const allBranches: BranchResult[] = [];
-      for (const row of rows) {
-        signal?.throwIfAborted();
-        const summary = await index.summary(row, signal);
-        if (summary) allBranches.push(...branchesOf(summary, row.path));
-        await slice();
-      }
+      let nextRow = 0;
+      const readRow = async (): Promise<void> => {
+        while (nextRow < rows.length) {
+          signal?.throwIfAborted();
+          const row = rows[nextRow++]!;
+          const summary = await index.summary(row, signal);
+          if (summary) allBranches.push(...branchesOf(summary, row.path));
+          await slice();
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(SESSION_READ_CONCURRENCY, rows.length) }, () => readRow()));
 
       let filtered = uniqueBy(allBranches, (branch) => `${branch.sessionId}\0${branch.leafId}`);
       if (p.keyword) filtered = filtered.filter((b) => matchesKeyword(b, p.keyword!));

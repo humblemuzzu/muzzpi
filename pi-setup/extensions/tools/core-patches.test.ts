@@ -8,13 +8,22 @@ import { afterAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { SessionManager } from "@mariozechner/pi-coding-agent";
 const { filterAndSortSessions } = await import(
 	path.join(import.meta.dir, "node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/session-selector-search.js"),
 );
 
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "core-patches-"));
-afterAll(() => fs.rmSync(DIR, { recursive: true, force: true }));
+const AGENT_DIR = path.join(DIR, "agent");
+const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
+const SESSION_MANAGER = fs.realpathSync(path.join(import.meta.dir, "node_modules", "@mariozechner", "pi-coding-agent", "dist", "core", "session-manager.js"));
+afterAll(() => {
+	fs.rmSync(DIR, { recursive: true, force: true });
+	if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+});
 
 /** stock's buildSessionInfo (unchanged 1.4.0 to 1.5.0), over lines split on "\n" */
 function stockInfo(file: string) {
@@ -116,6 +125,71 @@ describe("fast /resume", () => {
 				const full = steps.map((typed) => paths(filterAndSortSessions([...sessions], typed, mode)));
 				steps.forEach((typed, k) => expect([mode, typed, narrowed[k]]).toEqual([mode, typed, full[k]]));
 			}
+		}
+	});
+});
+
+describe("the session list disk cache", () => {
+	/** listAll(DIR) in a fresh process, against an agent dir of its own */
+	function childList(agentDir: string): any[] {
+		const script = path.join(DIR, "child-list.mjs");
+		fs.writeFileSync(script, `import { SessionManager } from ${JSON.stringify(pathToFileURL(SESSION_MANAGER).href)};\nconst infos = await SessionManager.listAll(${JSON.stringify(DIR)});\nprocess.stdout.write(JSON.stringify(infos.map((s) => ({ ...s, created: s.created.getTime(), modified: s.modified.getTime() }))));\n`);
+		const run = Bun.spawnSync([process.execPath, script], {
+			env: { ...process.env, PI_CODING_AGENT_DIR: agentDir },
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		if (run.exitCode !== 0) throw new Error(new TextDecoder().decode(run.stderr));
+		return JSON.parse(new TextDecoder().decode(run.stdout));
+	}
+
+	test("a fresh process reads the saved rows and gets exactly what the full scan got", () => {
+		const agent = fs.mkdtempSync(path.join(os.tmpdir(), "session-info-agent-"));
+		try {
+			const cold = childList(agent);
+			const cacheDir = path.join(agent, "cache", "session-info");
+			const cacheFiles = fs.readdirSync(cacheDir);
+			expect(cacheFiles.length).toBe(1);
+			const wroteAt = fs.statSync(path.join(cacheDir, cacheFiles[0]!)).mtimeMs;
+			const warm = childList(agent);
+			expect(warm).toEqual(cold);
+			expect(fs.statSync(path.join(cacheDir, cacheFiles[0]!)).mtimeMs).toBe(wroteAt);
+			const got = new Map(warm.map((s) => [s.path, s]));
+			for (const file of fs.readdirSync(DIR).filter((f) => f.endsWith(".jsonl")).map((f) => path.join(DIR, f))) {
+				expect([path.basename(file), got.get(file) ?? null]).toEqual([path.basename(file), stockInfo(file)]);
+			}
+		} finally {
+			fs.rmSync(agent, { recursive: true, force: true });
+		}
+	});
+
+	test("a grown or rewritten session is rescanned, and a deleted one leaves the cache", async () => {
+		const agent = fs.mkdtempSync(path.join(os.tmpdir(), "session-info-agent-"));
+		try {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "session-info-dir-"));
+			try {
+				const file = path.join(dir, "a.jsonl");
+				const header = JSON.stringify({ type: "session", version: 3, id: "a", timestamp: at(0), cwd: "/work" });
+				const user = (n: number, text: string) => msg(`u${n}`, null, n, { role: "user", content: [{ type: "text", text }], timestamp: Date.parse(at(n)) });
+				fs.writeFileSync(file, [header, user(1, "first")].join("\n") + "\n");
+				const script = path.join(DIR, "child-grow.mjs");
+				fs.writeFileSync(script, `import { SessionManager } from ${JSON.stringify(pathToFileURL(SESSION_MANAGER).href)};\nconst infos = await SessionManager.list("/work", ${JSON.stringify(dir)});\nprocess.stdout.write(JSON.stringify(infos.map((s) => ({ id: s.id, messageCount: s.messageCount, text: s.allMessagesText }))));\n`);
+				const list = () => {
+					const run = Bun.spawnSync([process.execPath, script], { env: { ...process.env, PI_CODING_AGENT_DIR: agent }, stdout: "pipe", stderr: "pipe" });
+					if (run.exitCode !== 0) throw new Error(new TextDecoder().decode(run.stderr));
+					return JSON.parse(new TextDecoder().decode(run.stdout));
+				};
+				expect(list()).toEqual([{ id: "a", messageCount: 1, text: "first" }]);
+				fs.appendFileSync(file, user(2, "second") + "\n");
+				expect(list()).toEqual([{ id: "a", messageCount: 2, text: "first second" }]);
+				fs.rmSync(file);
+				expect(list()).toEqual([]);
+				expect(fs.readdirSync(path.join(agent, "cache", "session-info")).length).toBe(1);
+			} finally {
+				fs.rmSync(dir, { recursive: true, force: true });
+			}
+		} finally {
+			fs.rmSync(agent, { recursive: true, force: true });
 		}
 	});
 });

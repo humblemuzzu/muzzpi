@@ -42,6 +42,35 @@ loader jiti 39 ms (`createJiti` 5 + transform 8 + vm compile 21 + eval), `migrat
 - Left alone: `Compile(ModelsConfigSchema)` + keybinding compile (~18 ms) is used at startup (`models.json`
   validation), skill loading ~7 ms and `FileModelsStore.read`'s own clone ~6 ms (safe, unpatched).
 
+**Second pass (same day) — the next details:**
+
+- **`/resume` disk cache** (in `pi-core-patches/session-manager.js`, the fast-/resume patch): the file-keyed
+  in-memory rows are also written to `<agent dir>/cache/session-info/<sha1(session dir)>.json`, one file per
+  session directory, validated by size+mtime like the memory cache, atomic 0600 writes. Current-folder list
+  460 → 23 ms; `listAll` ("All" scope, 3,457 sessions / 6 GB) 4.3 s → 270 ms; a fresh process's output matched
+  the full scan on all 3,457 rows (0 diffs). `core-patches.test.ts` gained fresh-process equal-scan, grow and
+  delete tests.
+- **`skill-frontmatter-cache` + `prompt-frontmatter-cache`** (`core/skills.js`, `core/prompt-templates.js`):
+  parsed YAML frontmatter (and prompt template body) cached per file by size+mtime in
+  `<agent dir>/cache/skills-frontmatter.json` / `prompt-frontmatter.json`. loadSkills 7.1 → 1.0 ms, prompt
+  templates 4.1 → 0.7 ms; caching skills moved the `yaml` parser's first-call init onto prompt templates, so
+  both caches are needed to remove it from startup. text-patches.test.ts compares warm vs cold output on
+  hit/edit/broken frontmatter.
+- **`frozen-model-store-read`** (`core/models-store.js`): rows are deep-frozen on load (0.95 ms) and `read()`
+  returns the frozen entry (no `structuredClone`, 6.4 ms incl. its first-call setup). All `refreshModels`
+  implementations were audited as non-mutating; tests/e2e would throw on any mutation. `single-clone-model-refresh`
+  in pi-ai stays.
+- **Extensions**: `local-model.ts` probes Ollama over `node:http` loaded via `process.getBuiltinModule` on first
+  use (first `fetch()` cost ~3 ms undici init; a static `http` import cost ~1.5 ms at startup) — 3.2 → 1.5 ms on
+  the timer; `ideas/store.ts` finds the repo root by walking up to `.git` (realpath, git env vars still call git),
+  no `git rev-parse` spawn at session_start; `search-sessions.ts` reads summaries with 8 workers and skips the
+  rg prefilter under 500 rows — `all_workspaces` 2.1 s → 0.77 s, 245-row cwd search 84 ms.
+- Startup after the second pass (median of 13): parent wall 193 ms (main 76, extensions 36), child 167 ms
+  (main 58, extensions 22); was 205 / 175 after the first pass, 255 / 200 at the start.
+- Verified: verify-patches 27/27; tools 2574 pass / 35 skip / 1 known fail; other extensions 513 pass / 1 known
+  fail; `PI_E2E=1` finder pass ($0.011); live tmux TUI: `/resume` list, Tab to "All" (loaded < 1 s), search,
+  `/reload`. Second `install.sh pi` rewrote settings.json again — restored from its backup as before.
+
 **Verified:** `install.sh pi` (verify 27/27 incl. the live "pi starts" check; bundle rebuilt; settings.json restored
 from the installer backup so `lastChangelogVersion` 1.10.0 and `radiusIntroShown` stay), tools suite 2569 pass /
 35 skip / 1 known fail (`image-budget.test.ts`: no enabled `anthropic/` model), other extensions 513 pass / 1 known

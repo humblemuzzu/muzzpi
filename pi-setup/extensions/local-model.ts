@@ -47,18 +47,54 @@ interface Loaded {
 
 type LocalModel = ReturnType<ExtensionContext["modelRegistry"]["getAll"]>[number];
 
-async function api<T>(path: string, body?: object, timeoutMs = 3000): Promise<T | undefined> {
-	try {
-		const res = await fetch(`${BASE}${path}`, {
-			method: body ? "POST" : "GET",
-			headers: body ? { "Content-Type": "application/json" } : undefined,
-			body: body ? JSON.stringify(body) : undefined,
-			signal: AbortSignal.timeout(timeoutMs),
-		});
-		return res.ok ? ((await res.json()) as T) : undefined;
-	} catch {
-		return undefined;
-	}
+// node:http, not fetch, and loaded on first use: the first fetch() call in a process
+// initialises undici a few ms in, and importing http at module scope costs its own few ms;
+// this probe only talks to Ollama on localhost.
+function api<T>(path: string, body?: object, timeoutMs = 3000): Promise<T | undefined> {
+	const http = (process as unknown as { getBuiltinModule?: (id: string) => typeof import("http") }).getBuiltinModule?.("node:http");
+	if (!http) return Promise.resolve(undefined);
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (value: T | undefined) => {
+			if (settled) return;
+			settled = true;
+			resolve(value);
+		};
+		const payload = body ? JSON.stringify(body) : undefined;
+		try {
+			const req = http.request(
+				`${BASE}${path}`,
+				{
+					method: body ? "POST" : "GET",
+					headers: payload ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) } : undefined,
+					signal: AbortSignal.timeout(timeoutMs),
+				},
+				(res) => {
+					if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
+						res.resume();
+						finish(undefined);
+						return;
+					}
+					res.setEncoding("utf8");
+					let text = "";
+					res.on("data", (chunk: string) => (text += chunk));
+					res.on("end", () => {
+						try {
+							finish(JSON.parse(text) as T);
+						} catch {
+							finish(undefined);
+						}
+					});
+					res.on("error", () => finish(undefined));
+				},
+			);
+			req.on("error", () => finish(undefined));
+			if (payload) req.write(payload);
+			req.end();
+		} catch {
+			finish(undefined);
+		}
+	});
 }
 
 const ollamaVersion = async () => (await api<{ version: string }>("/api/version"))?.version;
@@ -108,7 +144,7 @@ export default function localModelExtension(pi: ExtensionAPI) {
 
 	const refreshStatus = (ctx: ExtensionContext) => {
 		if (!ctx.hasUI) return;
-		// off session_start's path: the first fetch() call costs a few ms
+		// off session_start's path: the first probe can take a few ms
 		setTimeout(() => {
 			try {
 				const ids = new Set(localModels(ctx).map((m) => m.id));
