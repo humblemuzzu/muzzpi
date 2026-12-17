@@ -264,3 +264,40 @@ describe("frozen-model-store-read: FileModelsStore.read shares the frozen stored
 		expect(Object.isFrozen(rewritten)).toBe(true);
 	});
 });
+
+describe("frozen-model-store-read: the model refresh path reads the frozen catalog without throwing", () => {
+	test("the stored models reach refreshModels frozen and are restored as chat models", async () => {
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), "models-refresh-")));
+		dirs.push(dir);
+		const store = join(dir, "models-store.json");
+		const model = { id: "m1", provider: "p", api: "openai-completions", name: "One" };
+		writeFileSync(store, JSON.stringify({ p: { models: [model], checkedAt: 42 } }));
+		const { FileModelsStore } = await import(pathToFileURL(join(PI_PKG, "dist", "core", "models-store.js")).href);
+		const modelsFile = realpathSync(join(PI_PKG, "node_modules", "@earendil-works", "pi-ai", "dist", "models.js"));
+		const { createModels, createProvider } = await import(pathToFileURL(modelsFile).href);
+		const fsStore = new FileModelsStore(store);
+		let seen: { models: unknown[] } | undefined;
+		const provider = createProvider({
+			id: "p",
+			name: "P",
+			models: [],
+			api: { stream: () => { throw new Error("not used"); } },
+			fetchModels: async (context: { stored?: { models: unknown[] } }) => {
+				seen = context.stored;
+				return [];
+			},
+		});
+		const models = createModels({ modelsStore: fsStore });
+		models.setProvider(provider);
+		const result = await models.refresh({ allowNetwork: false });
+		expect(result.errors.size).toBe(0);
+		expect((await fsStore.read("p")).models[0]).toBe(models.getModels("p")[0]);
+		expect(models.getModels("p").length).toBe(1);
+		expect(Object.isFrozen(models.getModels("p")[0])).toBe(true);
+		expect(seen).toBeUndefined();
+		await fsStore.write("p", { models: [...models.getModels("p")], checkedAt: 43 });
+		const rewritten = await fsStore.read("p");
+		expect(rewritten.checkedAt).toBe(43);
+		expect(Object.isFrozen(rewritten.models[0])).toBe(true);
+	});
+});

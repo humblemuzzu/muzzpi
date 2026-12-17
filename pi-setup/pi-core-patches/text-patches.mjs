@@ -27,14 +27,112 @@ const LOADER_ANCHOR = `function isCurrentCacheToken(cacheToken) {
 }`;
 const LOADER_INSERT = String.raw`
 // LOCAL PATCH (muzzpi): load extensions with Node's own ESM loader where stock sends every file
-// through jiti. Bundles load natively; TypeScript sources are type-stripped once into a cache
-// directory. Extensions keep the virtual modules jiti supplies, through shim files that read
-// globalThis.__muzzpiVirtualModules. Anything unusual returns undefined so the jiti path runs.
+// through jiti. Bundles load natively; TypeScript sources are type-stripped once into
+// <agent dir>/cache/native-ts and served from there (Node's loader maps relative imports back
+// to their source files). Extensions keep the virtual modules jiti supplies, through shim files
+// that read globalThis.__muzzpiVirtualModules. Anything unusual returns undefined so the jiti path runs.
 const nativeModuleTools = typeof process.getBuiltinModule === "function" ? process.getBuiltinModule("node:module") : undefined;
 const nativeExtensionsEnabled = usesEmbeddedModules && !isBunBinary && !isNodeSeaBinary && typeof nativeModuleTools?.registerHooks === "function";
-const NATIVE_EXTENSIONS_VERSION = 1;
 let nativeHooksPromise;
 let piPackageRoot;
+const NATIVE_TS_DIR = path.join(getAgentDir(), "cache", "native-ts");
+let nativeTsState;
+function nativeTsManifest() {
+    if (nativeTsState !== undefined)
+        return nativeTsState;
+    const state = { byOriginal: new Map(), byCache: new Map(), manifestFile: path.join(NATIVE_TS_DIR, "manifest.json") };
+    nativeTsState = state;
+    try {
+        const parsed = JSON.parse(fs.readFileSync(state.manifestFile, "utf8"));
+        if (parsed?.version === 1 && parsed.files && typeof parsed.files === "object") {
+            for (const [original, row] of Object.entries(parsed.files)) {
+                if (row && typeof row.file === "string" && typeof row.size === "number" && typeof row.mtimeMs === "number") {
+                    state.byOriginal.set(original, row);
+                    state.byCache.set(row.file, original);
+                }
+            }
+        }
+    }
+    catch { }
+    return state;
+}
+function saveNativeTsManifest() {
+    const state = nativeTsManifest();
+    try {
+        fs.mkdirSync(NATIVE_TS_DIR, { recursive: true });
+        const tmp = state.manifestFile + "." + process.pid + ".tmp";
+        fs.writeFileSync(tmp, JSON.stringify({ version: 1, files: Object.fromEntries(state.byOriginal) }));
+        fs.renameSync(tmp, state.manifestFile);
+    }
+    catch { }
+}
+function nativeTypeScriptFile(sourcePath) {
+    const state = nativeTsManifest();
+    let stat;
+    try {
+        stat = fs.statSync(sourcePath);
+    }
+    catch {
+        return null;
+    }
+    const cached = state.byOriginal.get(sourcePath);
+    const cachedPath = cached ? path.join(NATIVE_TS_DIR, cached.file) : undefined;
+    if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs && fs.existsSync(cachedPath))
+        return cachedPath;
+    let js;
+    try {
+        const emitWarning = process.emitWarning;
+        process.emitWarning = () => { };
+        try {
+            js = nativeModuleTools.stripTypeScriptTypes(fs.readFileSync(sourcePath, "utf8"), { mode: "transform" });
+        }
+        finally {
+            process.emitWarning = emitWarning;
+        }
+    }
+    catch {
+        return null;
+    }
+    const crypto = process.getBuiltinModule("node:crypto");
+    const name = "m-" + crypto.createHash("sha1").update(sourcePath).digest("hex").slice(0, 16) + ".mjs";
+    try {
+        fs.mkdirSync(NATIVE_TS_DIR, { recursive: true });
+        const target = path.join(NATIVE_TS_DIR, name);
+        const tmp = target + "." + process.pid + ".tmp";
+        fs.writeFileSync(tmp, js);
+        fs.renameSync(tmp, target);
+        const row = { file: name, size: stat.size, mtimeMs: stat.mtimeMs };
+        state.byOriginal.set(sourcePath, row);
+        state.byCache.set(name, sourcePath);
+        saveNativeTsManifest();
+        return target;
+    }
+    catch {
+        return null;
+    }
+}
+function nativeTypeScriptCandidate(parentFile, specifier) {
+    const originalParent = nativeTsManifest().byCache.get(path.basename(parentFile));
+    if (originalParent === undefined)
+        return undefined;
+    const base = path.resolve(path.dirname(originalParent), specifier);
+    const stem = base.replace(/\.(?:js|mjs|cjs)$/, "");
+    const candidates = stem !== base
+        ? [stem + ".ts", stem + ".tsx"]
+        : path.extname(base) === ""
+            ? [base + ".ts", base + ".tsx", path.join(base, "index.ts"), path.join(base, "index.tsx")]
+            : [base];
+    for (const candidate of candidates) {
+        if (!/\.tsx?$/.test(candidate))
+            continue;
+        try {
+            if (fs.statSync(candidate).isFile())
+                return nativeTypeScriptFile(candidate) ?? undefined;
+        }
+        catch { }
+    }
+    return undefined;
+}
 function findPiPackageRoot() {
     if (piPackageRoot !== undefined)
         return piPackageRoot;
@@ -60,6 +158,14 @@ async function installNativeExtensionHooks() {
         globalThis.__muzzpiVirtualModules = await getVirtualModules();
         const cacheDir = path.join(getAgentDir(), "cache", "native-extensions");
         fs.mkdirSync(cacheDir, { recursive: true });
+        for (const entry of fs.readdirSync(cacheDir)) {
+            if (entry.startsWith("virtual-"))
+                continue;
+            try {
+                fs.rmSync(path.join(cacheDir, entry), { recursive: true, force: true });
+            }
+            catch { }
+        }
         const shimUrls = new Map();
         for (const specifier of Object.keys(globalThis.__muzzpiVirtualModules)) {
             const namespace = globalThis.__muzzpiVirtualModules[specifier];
@@ -84,18 +190,28 @@ async function installNativeExtensionHooks() {
         const root = findPiPackageRoot();
         nativeModuleTools.registerHooks({
             resolve(specifier, context, nextResolve) {
-                const url = shimUrls.get(specifier);
-                if (url !== undefined && context.parentURL !== undefined) {
-                    let parentFile = "";
-                    try {
-                        const parent = new URL(context.parentURL);
-                        parent.search = "";
-                        parent.hash = "";
-                        parentFile = fileURLToPath(parent);
-                    }
-                    catch { }
-                    if (parentFile !== "" && (root === null || !parentFile.startsWith(root + path.sep)))
+                if (context.parentURL === undefined)
+                    return nextResolve(specifier, context);
+                let parentFile = "";
+                try {
+                    const parent = new URL(context.parentURL);
+                    parent.search = "";
+                    parent.hash = "";
+                    parentFile = fileURLToPath(parent);
+                }
+                catch { }
+                if (parentFile !== "" && (root === null || !parentFile.startsWith(root + path.sep))) {
+                    const url = shimUrls.get(specifier);
+                    if (url !== undefined)
                         return { url, shortCircuit: true };
+                    if (specifier.startsWith(".")) {
+                        const ts = nativeTypeScriptCandidate(parentFile, specifier);
+                        if (ts !== undefined) {
+                            const tsUrl = pathToFileURL(ts);
+                            tsUrl.search = new URL(context.parentURL).search;
+                            return { url: tsUrl.href, shortCircuit: true };
+                        }
+                    }
                 }
                 return nextResolve(specifier, context);
             },
@@ -103,149 +219,6 @@ async function installNativeExtensionHooks() {
         return shimUrls;
     })().catch(() => false);
     return nativeHooksPromise;
-}
-function nativeExtensionImportSpecifiers(js) {
-    const specifiers = new Set();
-    for (const pattern of [
-        /(?:^|[;\n}])\s*(?:export|import)\b[^;'"]*?\bfrom\s*(['"])([^'"]+)\1/g,
-        /(?:^|[;\n}])\s*import\s*(['"])([^'"]+)\1/g,
-        /\bimport\s*\(\s*(['"])([^'"]+)\1\s*\)/g,
-    ]) {
-        for (const match of js.matchAll(pattern))
-            specifiers.add(match[2]);
-    }
-    return [...specifiers];
-}
-function nativeRewriteImports(js, mapSpecifier) {
-    return js.replace(/((?:^|[;\n}])\s*(?:export|import)\b[^;'"]*?\bfrom\s*|(?:^|[;\n}])\s*import\s*|\bimport\s*\(\s*)(['"])([^'"]+)\2/g, (whole, lead, quote, specifier) => {
-        const replacement = mapSpecifier(specifier);
-        return replacement === undefined ? whole : lead + quote + replacement + quote;
-    });
-}
-function resolveNativeTypeScriptImport(fromFile, specifier) {
-    const base = path.resolve(path.dirname(fromFile), specifier);
-    const candidates = path.extname(base) === ""
-        ? [base + ".ts", base + ".tsx", path.join(base, "index.ts"), path.join(base, "index.tsx")]
-        : [base];
-    for (const candidate of candidates) {
-        try {
-            if (fs.statSync(candidate).isFile() && /\.tsx?$/.test(candidate))
-                return candidate;
-        }
-        catch { }
-    }
-    return null;
-}
-function prepareNativeTypeScript(extensionPath, cacheDir, shimUrls) {
-    try {
-        const crypto = process.getBuiltinModule("node:crypto");
-        const manifestFile = path.join(cacheDir, "entry-" + crypto.createHash("sha1").update(extensionPath).digest("hex").slice(0, 16) + ".json");
-        let manifest;
-        try {
-            manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
-        }
-        catch { }
-        if (manifest && manifest.version === NATIVE_EXTENSIONS_VERSION && manifest.node === process.versions.node && typeof manifest.entry === "string" && Array.isArray(manifest.files) && fs.existsSync(manifest.entry)) {
-            let fresh = true;
-            for (const listed of manifest.files) {
-                try {
-                    const stat = fs.statSync(listed.path);
-                    if (stat.size !== listed.size || stat.mtimeMs !== listed.mtimeMs) {
-                        fresh = false;
-                        break;
-                    }
-                }
-                catch {
-                    fresh = false;
-                    break;
-                }
-            }
-            if (fresh)
-                return manifest.entry;
-        }
-        const sources = new Map();
-        const visit = (file) => {
-            if (sources.has(file))
-                return;
-            const source = fs.readFileSync(file, "utf8");
-            let js;
-            try {
-                js = nativeModuleTools.stripTypeScriptTypes(source, { mode: "strip" });
-            }
-            catch {
-                js = nativeModuleTools.stripTypeScriptTypes(source, { mode: "transform" });
-            }
-            sources.set(file, { source, js });
-            for (const specifier of nativeExtensionImportSpecifiers(js)) {
-                if (!specifier.startsWith("."))
-                    continue;
-                if (/\.(?:js|mjs|cjs)$/.test(specifier)) {
-                    if (!fs.existsSync(path.resolve(path.dirname(file), specifier)))
-                        throw new Error("cannot find " + specifier);
-                    continue;
-                }
-                const resolved = resolveNativeTypeScriptImport(file, specifier);
-                if (resolved === null)
-                    throw new Error("cannot resolve " + specifier + " from " + file);
-                visit(resolved);
-            }
-        };
-        visit(extensionPath);
-        const files = [...sources.keys()].sort();
-        const hash = crypto.createHash("sha1")
-            .update("v" + NATIVE_EXTENSIONS_VERSION + "\0" + process.versions.node + "\0")
-            .update(files.map((file) => file + "\0" + sources.get(file).source + "\0").join("\0"))
-            .digest("hex")
-            .slice(0, 16);
-        const outDir = path.join(cacheDir, hash);
-        const outName = (file) => "module-" + files.indexOf(file) + ".mjs";
-        const entry = path.join(outDir, outName(extensionPath));
-        if (!fs.existsSync(entry)) {
-            fs.mkdirSync(outDir, { recursive: true });
-            for (const file of files) {
-                const output = nativeRewriteImports(sources.get(file).js, (specifier) => {
-                    if (specifier.startsWith("node:"))
-                        return undefined;
-                    if (specifier.startsWith(".")) {
-                        if (/\.(?:js|mjs|cjs)$/.test(specifier))
-                            return undefined;
-                        const resolved = resolveNativeTypeScriptImport(file, specifier);
-                        if (resolved === null)
-                            throw new Error("cannot resolve " + specifier + " from " + file);
-                        return "./" + outName(resolved);
-                    }
-                    const shim = shimUrls.get(specifier);
-                    if (shim === undefined)
-                        throw new Error("cannot resolve " + specifier + " from " + file);
-                    return shim;
-                });
-                const target = path.join(outDir, outName(file));
-                const tmp = target + "." + process.pid + ".tmp";
-                fs.writeFileSync(tmp, output);
-                fs.renameSync(tmp, target);
-            }
-        }
-        const listing = files.map((file) => {
-            const stat = fs.statSync(file);
-            return { path: file, size: stat.size, mtimeMs: stat.mtimeMs };
-        });
-        const tmpManifest = manifestFile + "." + process.pid + ".tmp";
-        fs.writeFileSync(tmpManifest, JSON.stringify({ version: NATIVE_EXTENSIONS_VERSION, node: process.versions.node, entry, files: listing }));
-        fs.renameSync(tmpManifest, manifestFile);
-        if (manifest && typeof manifest.entry === "string") {
-            const previousDir = path.dirname(manifest.entry);
-            if (previousDir !== outDir && path.dirname(previousDir) === cacheDir) {
-                try {
-                    fs.rmSync(previousDir, { recursive: true, force: true });
-                }
-                catch { }
-            }
-        }
-        return entry;
-    }
-    catch {
-        return null;
-    }
 }
 function resolveNativeExtensionFile(specifier) {
     let stat;
@@ -296,9 +269,10 @@ async function loadExtensionModuleNatively(extensionPath, cacheToken) {
         return undefined;
     let target = resolved;
     if (extension === ".ts" || extension === ".tsx") {
-        target = prepareNativeTypeScript(resolved, path.join(getAgentDir(), "cache", "native-extensions"), shimUrls);
-        if (target === null)
+        const cached = nativeTypeScriptFile(resolved);
+        if (cached === null)
             return undefined;
+        target = cached;
     }
     const query = cacheToken ? "?muzzpi=" + cacheToken.generation : "";
     let imported;
@@ -307,7 +281,7 @@ async function loadExtensionModuleNatively(extensionPath, cacheToken) {
     }
     catch (error) {
         const code = error?.code;
-        if (error instanceof SyntaxError || code === "ERR_MODULE_NOT_FOUND" || code === "ERR_UNSUPPORTED_DIR_IMPORT" || code === "ERR_INVALID_MODULE_SPECIFIER" || code === "ERR_UNKNOWN_FILE_EXTENSION" || code === "ERR_IMPORT_ATTRIBUTE_MISSING" || code === "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX")
+        if (error instanceof SyntaxError || code === "ERR_MODULE_NOT_FOUND" || code === "ERR_UNSUPPORTED_DIR_IMPORT" || code === "ERR_INVALID_MODULE_SPECIFIER" || code === "ERR_UNKNOWN_FILE_EXTENSION" || code === "ERR_IMPORT_ATTRIBUTE_MISSING" || code === "ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING" || code === "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX")
             return undefined;
         throw error;
     }
@@ -337,6 +311,50 @@ const FIRST_EDIT_TO = `    if (isCurrentCacheToken(cacheToken)) {
         return nativeFactory;
     }
     const createJitiImpl = await getCreateJiti();`;
+
+/** The per-file frontmatter cache both the skill and prompt-template patches carry into pi's files. */
+function frontmatterCachePrelude(name, cacheFile, noun) {
+	const version = `${name.toUpperCase()}_FRONTMATTER_CACHE_VERSION`;
+	const variable = `${name[0].toLowerCase()}${name.slice(1)}FrontmatterCache`;
+	const file = `${name[0].toLowerCase()}${name.slice(1)}FrontmatterCacheFile`;
+	const load = `load${name}FrontmatterCache`;
+	const save = `save${name}FrontmatterCache`;
+	return `// LOCAL PATCH (muzzpi): parse each ${noun}'s YAML frontmatter once; the parsed value is
+// cached per file (size + mtime) in <agent dir>/cache/${cacheFile} so a new
+// process skips the YAML parser for unchanged ${noun}s. Any cache problem falls back to parsing.
+const ${version} = 1;
+let ${variable};
+function ${file}() {
+    return join(getAgentDir(), "cache", "${cacheFile}");
+}
+function ${load}() {
+    if (${variable} !== undefined)
+        return ${variable};
+    ${variable} = { files: {}, dirty: false };
+    try {
+        const parsed = JSON.parse(readFileSync(${file}(), "utf8"));
+        if (parsed && parsed.version === ${version} && parsed.files && typeof parsed.files === "object")
+            ${variable} = { files: parsed.files, dirty: false };
+    }
+    catch { }
+    return ${variable};
+}
+function ${save}() {
+    const cache = ${load}();
+    if (!cache.dirty)
+        return;
+    try {
+        const file = ${file}();
+        mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+        const tmp = file + "." + process.pid + ".tmp";
+        writeFileSync(tmp, JSON.stringify({ version: ${version}, files: cache.files }), { mode: 0o600 });
+        renameSync(tmp, file);
+        cache.dirty = false;
+    }
+    catch { }
+}
+`;
+}
 
 export const PATCHES = [
 	{
@@ -373,7 +391,7 @@ export const PATCHES = [
 	},
 	{
 		id: "single-clone-model-refresh",
-		what: "startup: the model refresh cloned the stored catalog twice (modelsStore.read already returns a fresh clone), ~6 ms per start",
+		what: "startup: the model refresh cloned the stored catalog a second time (the store's read already hands out a usable catalog: a clone in stock, the frozen shared entry with frozen-model-store-read), ~6 ms per start",
 		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
 		package: "@earendil-works/pi-ai",
 		file: "dist/models.js",
@@ -387,7 +405,7 @@ export const PATCHES = [
 	},
 	{
 		id: "native-extension-load",
-		what: "startup: load .js extension bundles with Node's ESM loader and type-strip .ts extensions into a cache dir, instead of sending every file through jiti (which stays as the fallback)",
+		what: "startup: load extension bundles and .ts sources with Node's ESM loader (.ts type-stripped once into a cache dir), instead of sending every file through jiti (which stays as the fallback)",
 		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
 		package: "@earendil-works/pi-coding-agent",
 		file: "dist/core/extensions/loader.js",
@@ -421,41 +439,7 @@ export const PATCHES = [
 			],
 			[
 				"function loadSkillFromFile(filePath, source) {",
-				String.raw`// LOCAL PATCH (muzzpi): parse each skill's YAML frontmatter once; the parsed value is
-// cached per file (size + mtime) in <agent dir>/cache/skills-frontmatter.json so a new
-// process skips the YAML parser for unchanged skills. Any cache problem falls back to parsing.
-const SKILL_FRONTMATTER_CACHE_VERSION = 1;
-let skillFrontmatterCache;
-function skillFrontmatterCacheFile() {
-    return join(getAgentDir(), "cache", "skills-frontmatter.json");
-}
-function loadSkillFrontmatterCache() {
-    if (skillFrontmatterCache !== undefined)
-        return skillFrontmatterCache;
-    skillFrontmatterCache = { files: {}, dirty: false };
-    try {
-        const parsed = JSON.parse(readFileSync(skillFrontmatterCacheFile(), "utf8"));
-        if (parsed && parsed.version === SKILL_FRONTMATTER_CACHE_VERSION && parsed.files && typeof parsed.files === "object")
-            skillFrontmatterCache = { files: parsed.files, dirty: false };
-    }
-    catch { }
-    return skillFrontmatterCache;
-}
-function saveSkillFrontmatterCache() {
-    const cache = loadSkillFrontmatterCache();
-    if (!cache.dirty)
-        return;
-    try {
-        const file = skillFrontmatterCacheFile();
-        mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-        const tmp = file + "." + process.pid + ".tmp";
-        writeFileSync(tmp, JSON.stringify({ version: SKILL_FRONTMATTER_CACHE_VERSION, files: cache.files }), { mode: 0o600 });
-        renameSync(tmp, file);
-        cache.dirty = false;
-    }
-    catch { }
-}
-function loadSkillFromFile(filePath, source) {`,
+				frontmatterCachePrelude("Skill", "skills-frontmatter.json", "skill") + "function loadSkillFromFile(filePath, source) {",
 			],
 			[
 				String.raw`    let rawContent;
@@ -609,41 +593,7 @@ export class FileModelsStore {`,
 			],
 			[
 				"function loadTemplateFromFile(filePath, sourceInfo) {",
-				String.raw`// LOCAL PATCH (muzzpi): cache each prompt template's parsed frontmatter and body per file
-// (size + mtime) in <agent dir>/cache/prompt-frontmatter.json, so a new process skips the
-// YAML parser for unchanged files. Any cache problem falls back to parsing.
-const PROMPT_FRONTMATTER_CACHE_VERSION = 1;
-let promptFrontmatterCache;
-function promptFrontmatterCacheFile() {
-    return join(getAgentDir(), "cache", "prompt-frontmatter.json");
-}
-function loadPromptFrontmatterCache() {
-    if (promptFrontmatterCache !== undefined)
-        return promptFrontmatterCache;
-    promptFrontmatterCache = { files: {}, dirty: false };
-    try {
-        const parsed = JSON.parse(readFileSync(promptFrontmatterCacheFile(), "utf8"));
-        if (parsed && parsed.version === PROMPT_FRONTMATTER_CACHE_VERSION && parsed.files && typeof parsed.files === "object")
-            promptFrontmatterCache = { files: parsed.files, dirty: false };
-    }
-    catch { }
-    return promptFrontmatterCache;
-}
-function savePromptFrontmatterCache() {
-    const cache = loadPromptFrontmatterCache();
-    if (!cache.dirty)
-        return;
-    try {
-        const file = promptFrontmatterCacheFile();
-        mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-        const tmp = file + "." + process.pid + ".tmp";
-        writeFileSync(tmp, JSON.stringify({ version: PROMPT_FRONTMATTER_CACHE_VERSION, files: cache.files }), { mode: 0o600 });
-        renameSync(tmp, file);
-        cache.dirty = false;
-    }
-    catch { }
-}
-function loadTemplateFromFile(filePath, sourceInfo) {`,
+				frontmatterCachePrelude("Prompt", "prompt-frontmatter.json", "prompt template") + "function loadTemplateFromFile(filePath, sourceInfo) {",
 			],
 			[
 				String.raw`    const diagnostics = [];

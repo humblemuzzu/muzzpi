@@ -6,6 +6,7 @@
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
+import { createHash } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -158,6 +159,36 @@ describe("the session list disk cache", () => {
 			for (const file of fs.readdirSync(DIR).filter((f) => f.endsWith(".jsonl")).map((f) => path.join(DIR, f))) {
 				expect([path.basename(file), got.get(file) ?? null]).toEqual([path.basename(file), stockInfo(file)]);
 			}
+		} finally {
+			fs.rmSync(agent, { recursive: true, force: true });
+		}
+	});
+
+	test("a removed session directory's cache file is pruned", () => {
+		const agent = fs.mkdtempSync(path.join(os.tmpdir(), "session-info-agent-"));
+		try {
+			const sessionsDir = path.join(agent, "sessions");
+			const dirA = path.join(sessionsDir, "--work-a--");
+			fs.mkdirSync(dirA, { recursive: true });
+			const header = (id: string, cwd: string) => JSON.stringify({ type: "session", version: 3, id, timestamp: at(0), cwd });
+			const write = (dir: string, id: string, cwd: string) => fs.writeFileSync(path.join(dir, `${id}.jsonl`), [header(id, cwd), msg(`u-${id}`, null, 1, { role: "user", content: [{ type: "text", text: "hi" }], timestamp: Date.parse(at(1)) })].join("\n") + "\n");
+			write(dirA, "a", "/work/a");
+			const script = path.join(DIR, "child-listall.mjs");
+			fs.writeFileSync(script, `import { SessionManager } from ${JSON.stringify(pathToFileURL(SESSION_MANAGER).href)};\nprocess.stdout.write(JSON.stringify((await SessionManager.listAll()).map((s) => s.id)));`);
+			const list = () => {
+				const run = Bun.spawnSync([process.execPath, script], { env: { ...process.env, PI_CODING_AGENT_DIR: agent }, stdout: "pipe", stderr: "pipe" });
+				if (run.exitCode !== 0) throw new Error(new TextDecoder().decode(run.stderr));
+				return JSON.parse(new TextDecoder().decode(run.stdout));
+			};
+			const cacheDir = path.join(agent, "cache", "session-info");
+			expect(list()).toEqual(["a"]);
+			expect(fs.readdirSync(cacheDir).length).toBe(1);
+			fs.rmSync(dirA, { recursive: true, force: true });
+			const dirB = path.join(sessionsDir, "--work-b--");
+			fs.mkdirSync(dirB, { recursive: true });
+			write(dirB, "b", "/work/b");
+			expect(list()).toEqual(["b"]);
+			expect(fs.readdirSync(cacheDir)).toEqual([createHash("sha1").update(dirB).digest("hex").slice(0, 16) + ".json"]);
 		} finally {
 			fs.rmSync(agent, { recursive: true, force: true });
 		}

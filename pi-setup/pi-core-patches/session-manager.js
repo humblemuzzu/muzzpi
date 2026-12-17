@@ -1,7 +1,7 @@
 import { getCurrentSystemMessage, uuidv7, } from "@earendil-works/pi-ai";
 import { randomUUID, createHash } from "crypto";
 import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync, writeFileSync, } from "fs";
-import { mkdir, open, readdir, readFile, rename, stat, writeFile } from "fs/promises";
+import { mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from "fs/promises";
 import { basename, dirname, join } from "path";
 import { createInterface } from "readline";
 import { StringDecoder } from "string_decoder";
@@ -517,8 +517,34 @@ function keepSessionInfoCache() {
 // every session file in a new process.
 const SESSION_INFO_DISK_VERSION = 1;
 const sessionInfoDiskCache = new Map();
+function sessionInfoCacheDir() {
+    return join(getDefaultAgentDir(), "cache", "session-info");
+}
 function sessionInfoDiskFile(dir) {
-    return join(getDefaultAgentDir(), "cache", "session-info", createHash("sha1").update(dir).digest("hex").slice(0, 16) + ".json");
+    return join(sessionInfoCacheDir(), createHash("sha1").update(dir).digest("hex").slice(0, 16) + ".json");
+}
+async function pruneSessionInfoDiskCache(dirs) {
+    const keep = new Set(dirs.map((dir) => basename(sessionInfoDiskFile(dir))));
+    const wanted = new Set(dirs);
+    for (const cachedDir of sessionInfoDiskCache.keys()) {
+        if (!wanted.has(cachedDir))
+            sessionInfoDiskCache.delete(cachedDir);
+    }
+    let names;
+    try {
+        names = await readdir(sessionInfoCacheDir());
+    }
+    catch {
+        return;
+    }
+    await Promise.all(names.map(async (name) => {
+        if (!name.endsWith(".json") || keep.has(name))
+            return;
+        try {
+            await unlink(join(sessionInfoCacheDir(), name));
+        }
+        catch { }
+    }));
 }
 function loadSessionInfoRows(dir) {
     let state = sessionInfoDiskCache.get(dir);
@@ -1676,6 +1702,7 @@ export class SessionManager {
                     }
                 }
             }
+            await pruneSessionInfoDiskCache(dirs);
             const candidates = await mapWithConcurrency(allFiles, MAX_CONCURRENT_SESSION_DISCOVERY_LOADS, async (path) => {
                 try {
                     return { path, stats: await stat(path) };
