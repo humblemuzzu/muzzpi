@@ -12,6 +12,43 @@ file would have silently reverted an upstream feature or fix.
 
 ---
 
+## Startup speed pass (2026-12-17) — on 1.10.0, four speed patches and two extension fixes
+
+**Measured** (`port-harness/perf-baseline.ts 9`, medians): parent wall 255 → 205 ms (pi main 135 → 86, extensions
+72 → 36); sub-agent child wall 200 → 175 ms (main 91 → 66, extensions 32 → 20). CPU profile of 5 RPC starts:
+loader jiti 39 ms (`createJiti` 5 + transform 8 + vm compile 21 + eval), `migrateSessionsFromAgentRoot` 9 ms,
+`structuredClone` 12 ms (the stored model catalog cloned twice), `process.title` 10 ms, schema `Compile` 18 ms.
+
+- **`native-extension-load`** (`core/extensions/loader.js`): `.js/.mjs/.cjs` bundles load through Node's ESM loader;
+  `.ts` sources are type-stripped (`stripTypeScriptTypes`, strip mode then transform mode) once into
+  `<agent dir>/cache/native-extensions/<hash>/` and re-used while size+mtime match. Extensions keep the jiti
+  virtual modules: `registerHooks().resolve` points each `VIRTUAL_MODULES` specifier at a generated shim in the
+  cache dir that reads `globalThis.__muzzpiVirtualModules` (set before the hook installs). Any other syntax, a
+  module-link error, a non-function default or a missing virtual export returns undefined and the stock jiti path
+  runs unchanged (directory and extensionless `-e` args resolve via package.json `main` or `index.*`; the URL query
+  carries `cacheToken.generation`, so `/reload` re-evaluates). Gated on `usesEmbeddedModules && !isBunBinary &&
+  !isNodeSeaBinary && registerHooks` (Node ≥ 22.15). 39.4 → ~2 ms per start, parent and every child.
+- **`first-line-migrations`** (`dist/migrations.js`): reads 64 KiB and slices the first line; falls back to the full
+  read only when no newline landed in the chunk. The 6 MB of top-level `*.jsonl` logs in the agent dir are no
+  longer read on every start. 9.1 → 1 ms.
+- **`single-clone-model-refresh`** (pi-ai `dist/models.js`): `modelsStore.read` already returns a fresh clone, so
+  the second `structuredClone` in `runProviderRefreshPhase` is gone. 6.5 → 0 ms.
+- **deferred `process.title` was measured and dropped** (first call ~11 ms, but `setImmediate` still lands before
+  the process settles; wall unchanged at 200 vs 201 ms).
+- **`deepseek-peak/peak.ts`**: `formatClock` / `utcHourToLocal` reuse one `Intl.DateTimeFormat` per timezone
+  (toLocaleTimeString built a fresh formatter per call, ~2 ms, every 5 s tick). **`local-model.ts`**: the
+  session_start Ollama probe runs on a `setTimeout(0)` (first `fetch()` costs ~3 ms on the awaited path) and finds
+  its models through `modelRegistry.getProvider("ollama")` instead of copying every model via `getAll()`.
+- Left alone: `Compile(ModelsConfigSchema)` + keybinding compile (~18 ms) is used at startup (`models.json`
+  validation), skill loading ~7 ms and `FileModelsStore.read`'s own clone ~6 ms (safe, unpatched).
+
+**Verified:** `install.sh pi` (verify 27/27 incl. the live "pi starts" check; bundle rebuilt; settings.json restored
+from the installer backup so `lastChangelogVersion` 1.10.0 and `radiusIntroShown` stay), tools suite 2569 pass /
+35 skip / 1 known fail (`image-budget.test.ts`: no enabled `anthropic/` model), other extensions 513 pass / 1 known
+fail (`agents-ui/model-source.test.ts`), deepseek-peak 69 pass, local-model 3 pass, `text-patches.test.ts` 9 pass
+(new >64 KiB first-line migration test), `PI_E2E=1` finder sub-agent pass ($0.027), live tmux TUI + `/reload`
+(extensions re-imported as `?muzzpi=1`, clock painted).
+
 ## 1.10.0 (2026-12-12) — from 1.9.1, two core patches, one speed sha and the width fast-path anchor updated
 
 **Patch drift (registry tarballs, stock 1.9.1 vs 1.10.0):** five core patch files byte-identical. `resource-loader.js`

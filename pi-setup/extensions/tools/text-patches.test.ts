@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -132,5 +132,34 @@ describe("tool-row-result: a finished tool row draws only content, details, isEr
 		const renderUtils = readFileSync(join(PI_PKG, "dist", "core", "tools", "render-utils.js"), "utf8");
 		const getTextOutput = renderUtils.slice(renderUtils.indexOf("export function getTextOutput"), renderUtils.indexOf("\n}\n", renderUtils.indexOf("export function getTextOutput")));
 		expect([...new Set([...getTextOutput.matchAll(/result\.(\w+)/g)].map((m) => m[1]))]).toEqual(["content"]);
+	});
+});
+
+describe("first-line-migrations: top-level .jsonl files are judged by their first line without reading the rest", () => {
+	const migrate = (agentDir: string) => {
+		const script = `import { migrateSessionsFromAgentRoot } from ${JSON.stringify(join(PI_PKG, "dist", "migrations.js"))}; migrateSessionsFromAgentRoot();`;
+		const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+			encoding: "utf8",
+			env: { ...process.env, PI_CODING_AGENT_DIR: agentDir },
+		});
+		expect(run.status).toBe(0);
+	};
+
+	test("a session header moves, a non-session log stays, and a header over 64 KiB still moves", () => {
+		const agent = realpathSync(mkdtempSync(join(tmpdir(), "migrate-agent-")));
+		dirs.push(agent);
+		const cwd = "/tmp/some-project";
+		writeFileSync(join(agent, "session.jsonl"), JSON.stringify({ type: "session", version: 3, id: "a", timestamp: "2026-01-01T00:00:00.000Z", cwd }) + "\n{}\n");
+		const huge = JSON.stringify({ type: "session", version: 3, id: "b", timestamp: "2026-01-01T00:00:00.000Z", cwd: "/tmp/other", pad: "x".repeat(70_000) });
+		writeFileSync(join(agent, "huge-header.jsonl"), huge + "\n");
+		writeFileSync(join(agent, "audit.jsonl"), '{"event":"approval"}\n' + "x".repeat(2_000_000) + "\n");
+		migrate(agent);
+		expect(existsSync(join(agent, "session.jsonl"))).toBe(false);
+		expect(existsSync(join(agent, "huge-header.jsonl"))).toBe(false);
+		expect(existsSync(join(agent, "audit.jsonl"))).toBe(true);
+		const movedDir = join(agent, "sessions", "--tmp-some-project--");
+		expect(readdirSync(movedDir)).toEqual(["session.jsonl"]);
+		expect(readFileSync(join(movedDir, "session.jsonl"), "utf8")).toContain(JSON.stringify(cwd));
+		expect(readdirSync(join(agent, "sessions", "--tmp-other--"))).toEqual(["huge-header.jsonl"]);
 	});
 });

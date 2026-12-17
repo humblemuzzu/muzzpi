@@ -140,12 +140,41 @@ export const PRICES = {
  */
 export function utcHourToLocal(hourUtc: number, ref: Date = new Date(), timeZone?: string): string {
 	const d = new Date(Date.UTC(ref.getUTCFullYear(), ref.getUTCMonth(), ref.getUTCDate(), hourUtc, 0, 0));
-	return d.toLocaleTimeString("en-US", {
-		hour: "2-digit",
-		minute: "2-digit",
-		hour12: false,
-		...(timeZone ? { timeZone } : {}),
-	});
+	return hourFormat(timeZone).format(d);
+}
+
+// toLocaleTimeString builds a fresh Intl formatter on every call (~2 ms each); the clock is
+// redrawn every few seconds, so the formatters are made once.
+const hourFormats = new Map<string, Intl.DateTimeFormat>();
+function hourFormat(timeZone?: string): Intl.DateTimeFormat {
+	const key = timeZone ?? "";
+	let format = hourFormats.get(key);
+	if (!format) {
+		format = new Intl.DateTimeFormat("en-US", {
+			hour: "2-digit",
+			minute: "2-digit",
+			hour12: false,
+			...(timeZone ? { timeZone } : {}),
+		});
+		hourFormats.set(key, format);
+	}
+	return format;
+}
+
+const clockFormats = new Map<string, Intl.DateTimeFormat>();
+function clockFormat(timeZone?: string): Intl.DateTimeFormat {
+	const key = timeZone ?? "";
+	let format = clockFormats.get(key);
+	if (!format) {
+		format = new Intl.DateTimeFormat("en-US", {
+			hour: "numeric",
+			minute: "2-digit",
+			hour12: true,
+			...(timeZone ? { timeZone } : {}),
+		});
+		clockFormats.set(key, format);
+	}
+	return format;
 }
 
 /**
@@ -159,12 +188,7 @@ export function utcHourToLocal(hourUtc: number, ref: Date = new Date(), timeZone
  * so the strip must not assume ASCII — `\s` covers both.
  */
 export function formatClock(now: Date = new Date(), timeZone?: string): string {
-	const s = now.toLocaleTimeString("en-US", {
-		hour: "numeric",
-		minute: "2-digit",
-		hour12: true,
-		...(timeZone ? { timeZone } : {}),
-	});
+	const s = clockFormat(timeZone).format(now);
 	return s.replace(/[\s\u202f]*[AP]\.?M\.?$/i, "").trim();
 }
 

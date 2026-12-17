@@ -103,19 +103,27 @@ export default function localModelExtension(pi: ExtensionAPI) {
 	let busy = false;
 	let previous: LocalModel | undefined;
 
-	const localModels = (ctx: ExtensionContext): LocalModel[] => ctx.modelRegistry.getAll().filter((m) => m.provider === PROVIDER_ID);
+	const localModels = (ctx: ExtensionContext): readonly LocalModel[] =>
+		ctx.modelRegistry.getProvider?.(PROVIDER_ID)?.getModels?.() ?? ctx.modelRegistry.getAll().filter((m) => m.provider === PROVIDER_ID);
 
 	const refreshStatus = (ctx: ExtensionContext) => {
 		if (!ctx.hasUI) return;
-		const ids = new Set(localModels(ctx).map((m) => m.id));
-		void loadedModels().then((loaded) => {
-			const ours = loaded.find((m) => ids.has(m.name));
+		// off session_start's path: the first fetch() call costs a few ms
+		setTimeout(() => {
 			try {
-				ctx.ui.setStatus("local-model", ours ? `🟢 ${shortName(ours.name)}` : "");
+				const ids = new Set(localModels(ctx).map((m) => m.id));
+				void loadedModels().then((loaded) => {
+					const ours = loaded.find((m) => ids.has(m.name));
+					try {
+						ctx.ui.setStatus("local-model", ours ? `🟢 ${shortName(ours.name)}` : "");
+					} catch {
+						/* the session was replaced while the probe ran */
+					}
+				});
 			} catch {
-				/* the session was replaced while the probe ran */
+				/* the session was replaced before the timer ran */
 			}
-		});
+		}, 0);
 	};
 
 	async function useModel(model: LocalModel, ctx: ExtensionCommandContext): Promise<void> {

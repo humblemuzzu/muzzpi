@@ -20,6 +20,324 @@ import { fileURLToPath } from "node:url";
 const MARK = "LOCAL PATCH (muzzpi)";
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
+const LOADER_ANCHOR = `function isCurrentCacheToken(cacheToken) {
+    return (cacheToken !== undefined &&
+        extensionCacheCwd === cacheToken.cwd &&
+        extensionCacheGeneration === cacheToken.generation);
+}`;
+const LOADER_INSERT = String.raw`
+// LOCAL PATCH (muzzpi): load extensions with Node's own ESM loader where stock sends every file
+// through jiti. Bundles load natively; TypeScript sources are type-stripped once into a cache
+// directory. Extensions keep the virtual modules jiti supplies, through shim files that read
+// globalThis.__muzzpiVirtualModules. Anything unusual returns undefined so the jiti path runs.
+const nativeModuleTools = typeof process.getBuiltinModule === "function" ? process.getBuiltinModule("node:module") : undefined;
+const nativeExtensionsEnabled = usesEmbeddedModules && !isBunBinary && !isNodeSeaBinary && typeof nativeModuleTools?.registerHooks === "function";
+const NATIVE_EXTENSIONS_VERSION = 1;
+let nativeHooksPromise;
+let piPackageRoot;
+function findPiPackageRoot() {
+    if (piPackageRoot !== undefined)
+        return piPackageRoot;
+    piPackageRoot = null;
+    let dir = path.dirname(fileURLToPath(import.meta.url));
+    for (let depth = 0; depth < 8; depth++) {
+        try {
+            if (JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).name === "@earendil-works/pi-coding-agent") {
+                piPackageRoot = dir;
+                break;
+            }
+        }
+        catch { }
+        const parent = path.dirname(dir);
+        if (parent === dir)
+            break;
+        dir = parent;
+    }
+    return piPackageRoot;
+}
+async function installNativeExtensionHooks() {
+    nativeHooksPromise ??= (async () => {
+        globalThis.__muzzpiVirtualModules = await getVirtualModules();
+        const cacheDir = path.join(getAgentDir(), "cache", "native-extensions");
+        fs.mkdirSync(cacheDir, { recursive: true });
+        const shimUrls = new Map();
+        for (const specifier of Object.keys(globalThis.__muzzpiVirtualModules)) {
+            const namespace = globalThis.__muzzpiVirtualModules[specifier];
+            const names = Object.keys(namespace).filter((name) => name !== "default");
+            const declarations = names.map((name) => name + " = m." + name).join(", ");
+            const source = "const m = globalThis.__muzzpiVirtualModules[" + JSON.stringify(specifier) + "];\n" +
+                (declarations ? "export const " + declarations + ";\n" : "") +
+                (Object.prototype.hasOwnProperty.call(namespace, "default") ? "export default m.default;\n" : "");
+            const file = path.join(cacheDir, "virtual-" + specifier.replace(/[^a-zA-Z0-9]+/g, "_") + ".mjs");
+            let existing;
+            try {
+                existing = fs.readFileSync(file, "utf8");
+            }
+            catch { }
+            if (existing !== source) {
+                const tmp = file + "." + process.pid + ".tmp";
+                fs.writeFileSync(tmp, source);
+                fs.renameSync(tmp, file);
+            }
+            shimUrls.set(specifier, pathToFileURL(file).href);
+        }
+        const root = findPiPackageRoot();
+        nativeModuleTools.registerHooks({
+            resolve(specifier, context, nextResolve) {
+                const url = shimUrls.get(specifier);
+                if (url !== undefined && context.parentURL !== undefined) {
+                    let parentFile = "";
+                    try {
+                        const parent = new URL(context.parentURL);
+                        parent.search = "";
+                        parent.hash = "";
+                        parentFile = fileURLToPath(parent);
+                    }
+                    catch { }
+                    if (parentFile !== "" && (root === null || !parentFile.startsWith(root + path.sep)))
+                        return { url, shortCircuit: true };
+                }
+                return nextResolve(specifier, context);
+            },
+        });
+        return shimUrls;
+    })().catch(() => false);
+    return nativeHooksPromise;
+}
+function nativeExtensionImportSpecifiers(js) {
+    const specifiers = new Set();
+    for (const pattern of [
+        /(?:^|[;\n}])\s*(?:export|import)\b[^;'"]*?\bfrom\s*(['"])([^'"]+)\1/g,
+        /(?:^|[;\n}])\s*import\s*(['"])([^'"]+)\1/g,
+        /\bimport\s*\(\s*(['"])([^'"]+)\1\s*\)/g,
+    ]) {
+        for (const match of js.matchAll(pattern))
+            specifiers.add(match[2]);
+    }
+    return [...specifiers];
+}
+function nativeRewriteImports(js, mapSpecifier) {
+    return js.replace(/((?:^|[;\n}])\s*(?:export|import)\b[^;'"]*?\bfrom\s*|(?:^|[;\n}])\s*import\s*|\bimport\s*\(\s*)(['"])([^'"]+)\2/g, (whole, lead, quote, specifier) => {
+        const replacement = mapSpecifier(specifier);
+        return replacement === undefined ? whole : lead + quote + replacement + quote;
+    });
+}
+function resolveNativeTypeScriptImport(fromFile, specifier) {
+    const base = path.resolve(path.dirname(fromFile), specifier);
+    const candidates = path.extname(base) === ""
+        ? [base + ".ts", base + ".tsx", path.join(base, "index.ts"), path.join(base, "index.tsx")]
+        : [base];
+    for (const candidate of candidates) {
+        try {
+            if (fs.statSync(candidate).isFile() && /\.tsx?$/.test(candidate))
+                return candidate;
+        }
+        catch { }
+    }
+    return null;
+}
+function prepareNativeTypeScript(extensionPath, cacheDir, shimUrls) {
+    try {
+        const crypto = process.getBuiltinModule("node:crypto");
+        const manifestFile = path.join(cacheDir, "entry-" + crypto.createHash("sha1").update(extensionPath).digest("hex").slice(0, 16) + ".json");
+        let manifest;
+        try {
+            manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
+        }
+        catch { }
+        if (manifest && manifest.version === NATIVE_EXTENSIONS_VERSION && manifest.node === process.versions.node && typeof manifest.entry === "string" && Array.isArray(manifest.files) && fs.existsSync(manifest.entry)) {
+            let fresh = true;
+            for (const listed of manifest.files) {
+                try {
+                    const stat = fs.statSync(listed.path);
+                    if (stat.size !== listed.size || stat.mtimeMs !== listed.mtimeMs) {
+                        fresh = false;
+                        break;
+                    }
+                }
+                catch {
+                    fresh = false;
+                    break;
+                }
+            }
+            if (fresh)
+                return manifest.entry;
+        }
+        const sources = new Map();
+        const visit = (file) => {
+            if (sources.has(file))
+                return;
+            const source = fs.readFileSync(file, "utf8");
+            let js;
+            try {
+                js = nativeModuleTools.stripTypeScriptTypes(source, { mode: "strip" });
+            }
+            catch {
+                js = nativeModuleTools.stripTypeScriptTypes(source, { mode: "transform" });
+            }
+            sources.set(file, { source, js });
+            for (const specifier of nativeExtensionImportSpecifiers(js)) {
+                if (!specifier.startsWith("."))
+                    continue;
+                if (/\.(?:js|mjs|cjs)$/.test(specifier)) {
+                    if (!fs.existsSync(path.resolve(path.dirname(file), specifier)))
+                        throw new Error("cannot find " + specifier);
+                    continue;
+                }
+                const resolved = resolveNativeTypeScriptImport(file, specifier);
+                if (resolved === null)
+                    throw new Error("cannot resolve " + specifier + " from " + file);
+                visit(resolved);
+            }
+        };
+        visit(extensionPath);
+        const files = [...sources.keys()].sort();
+        const hash = crypto.createHash("sha1")
+            .update("v" + NATIVE_EXTENSIONS_VERSION + "\0" + process.versions.node + "\0")
+            .update(files.map((file) => file + "\0" + sources.get(file).source + "\0").join("\0"))
+            .digest("hex")
+            .slice(0, 16);
+        const outDir = path.join(cacheDir, hash);
+        const outName = (file) => "module-" + files.indexOf(file) + ".mjs";
+        const entry = path.join(outDir, outName(extensionPath));
+        if (!fs.existsSync(entry)) {
+            fs.mkdirSync(outDir, { recursive: true });
+            for (const file of files) {
+                const output = nativeRewriteImports(sources.get(file).js, (specifier) => {
+                    if (specifier.startsWith("node:"))
+                        return undefined;
+                    if (specifier.startsWith(".")) {
+                        if (/\.(?:js|mjs|cjs)$/.test(specifier))
+                            return undefined;
+                        const resolved = resolveNativeTypeScriptImport(file, specifier);
+                        if (resolved === null)
+                            throw new Error("cannot resolve " + specifier + " from " + file);
+                        return "./" + outName(resolved);
+                    }
+                    const shim = shimUrls.get(specifier);
+                    if (shim === undefined)
+                        throw new Error("cannot resolve " + specifier + " from " + file);
+                    return shim;
+                });
+                const target = path.join(outDir, outName(file));
+                const tmp = target + "." + process.pid + ".tmp";
+                fs.writeFileSync(tmp, output);
+                fs.renameSync(tmp, target);
+            }
+        }
+        const listing = files.map((file) => {
+            const stat = fs.statSync(file);
+            return { path: file, size: stat.size, mtimeMs: stat.mtimeMs };
+        });
+        const tmpManifest = manifestFile + "." + process.pid + ".tmp";
+        fs.writeFileSync(tmpManifest, JSON.stringify({ version: NATIVE_EXTENSIONS_VERSION, node: process.versions.node, entry, files: listing }));
+        fs.renameSync(tmpManifest, manifestFile);
+        if (manifest && typeof manifest.entry === "string") {
+            const previousDir = path.dirname(manifest.entry);
+            if (previousDir !== outDir && path.dirname(previousDir) === cacheDir) {
+                try {
+                    fs.rmSync(previousDir, { recursive: true, force: true });
+                }
+                catch { }
+            }
+        }
+        return entry;
+    }
+    catch {
+        return null;
+    }
+}
+function resolveNativeExtensionFile(specifier) {
+    let stat;
+    try {
+        stat = fs.statSync(specifier);
+    }
+    catch { }
+    if (stat?.isFile())
+        return specifier;
+    const candidates = [];
+    if (stat?.isDirectory()) {
+        let main;
+        try {
+            main = JSON.parse(fs.readFileSync(path.join(specifier, "package.json"), "utf8")).main;
+        }
+        catch { }
+        if (typeof main === "string" && main !== "") {
+            const base = path.resolve(specifier, main);
+            candidates.push(base, base + ".js", base + ".mjs", base + ".cjs", base + ".ts", base + ".tsx");
+        }
+        for (const name of ["index.ts", "index.tsx", "index.js", "index.mjs", "index.cjs"])
+            candidates.push(path.join(specifier, name));
+    }
+    else if (!stat) {
+        for (const suffix of [".js", ".mjs", ".cjs", ".ts", ".tsx"])
+            candidates.push(specifier + suffix);
+    }
+    for (const candidate of candidates) {
+        try {
+            if (fs.statSync(candidate).isFile())
+                return candidate;
+        }
+        catch { }
+    }
+    return null;
+}
+async function loadExtensionModuleNatively(extensionPath, cacheToken) {
+    if (!nativeExtensionsEnabled)
+        return undefined;
+    const resolved = resolveNativeExtensionFile(extensionPath);
+    if (resolved === null)
+        return undefined;
+    const extension = path.extname(resolved).toLowerCase();
+    if (extension !== ".js" && extension !== ".mjs" && extension !== ".cjs" && extension !== ".ts" && extension !== ".tsx")
+        return undefined;
+    const shimUrls = await installNativeExtensionHooks();
+    if (!shimUrls)
+        return undefined;
+    let target = resolved;
+    if (extension === ".ts" || extension === ".tsx") {
+        target = prepareNativeTypeScript(resolved, path.join(getAgentDir(), "cache", "native-extensions"), shimUrls);
+        if (target === null)
+            return undefined;
+    }
+    const query = cacheToken ? "?muzzpi=" + cacheToken.generation : "";
+    let imported;
+    try {
+        imported = await import(pathToFileURL(target).href + query);
+    }
+    catch (error) {
+        const code = error?.code;
+        if (error instanceof SyntaxError || code === "ERR_MODULE_NOT_FOUND" || code === "ERR_UNSUPPORTED_DIR_IMPORT" || code === "ERR_INVALID_MODULE_SPECIFIER" || code === "ERR_UNKNOWN_FILE_EXTENSION" || code === "ERR_IMPORT_ATTRIBUTE_MISSING" || code === "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX")
+            return undefined;
+        throw error;
+    }
+    const factory = imported?.default;
+    if (typeof factory !== "function")
+        return undefined;
+    if (isCurrentCacheToken(cacheToken))
+        extensionCache.set(extensionPath, factory);
+    return factory;
+}
+`;
+const FIRST_EDIT_FROM = `    if (isCurrentCacheToken(cacheToken)) {
+        const cachedFactory = extensionCache.get(extensionPath);
+        if (cachedFactory) {
+            return cachedFactory;
+        }
+    }
+    const createJitiImpl = await getCreateJiti();`;
+const FIRST_EDIT_TO = `    if (isCurrentCacheToken(cacheToken)) {
+        const cachedFactory = extensionCache.get(extensionPath);
+        if (cachedFactory) {
+            return cachedFactory;
+        }
+    }
+    const nativeFactory = await loadExtensionModuleNatively(extensionPath, cacheToken); // LOCAL PATCH (muzzpi)
+    if (nativeFactory !== undefined) {
+        return nativeFactory;
+    }
+    const createJitiImpl = await getCreateJiti();`;
+
 export const PATCHES = [
 	{
 		id: "tool-row-result",
@@ -32,6 +350,60 @@ export const PATCHES = [
 			[
 				"component.updateResult({ ...event.result, isError: event.isError, durationMs: event.durationMs });",
 				`component.updateResult({ content: event.result.content, details: event.result.details, isError: event.isError, durationMs: event.durationMs }); // ${MARK}`,
+			],
+		],
+	},
+	{
+		id: "first-line-migrations",
+		what: "startup: read only a top-level *.jsonl file's first line instead of the whole file (approvals.jsonl and computer-audit.jsonl are megabytes)",
+		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
+		package: "@earendil-works/pi-coding-agent",
+		file: "dist/migrations.js",
+		stock: "8514d2573b028baeba60635498a1c5f129a602abd203ea5c37a63df2eea3fb6b",
+		edits: [
+			[
+				'import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";',
+				'import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "fs"; // LOCAL PATCH (muzzpi)',
+			],
+			[
+				"        try {\n            // Read first line to get session header\n            const content = readFileSync(file, \"utf8\");\n            const firstLine = content.split(\"\\n\")[0];\n            if (!firstLine?.trim())\n                continue;",
+				"        try {\n            let firstLine = \"\";\n            {\n                const fd = openSync(file, \"r\");\n                try {\n                    const buf = Buffer.alloc(65536);\n                    const n = readSync(fd, buf, 0, buf.length, 0);\n                    const text = buf.toString(\"utf8\", 0, n);\n                    const nl = text.indexOf(\"\\n\");\n                    firstLine = nl !== -1 || n < buf.length ? text.slice(0, nl === -1 ? undefined : nl) : readFileSync(file, \"utf8\").split(\"\\n\")[0]; // LOCAL PATCH (muzzpi): first line only\n                }\n                finally {\n                    closeSync(fd);\n                }\n            }\n            if (!firstLine?.trim())\n                continue;",
+			],
+		],
+	},
+	{
+		id: "single-clone-model-refresh",
+		what: "startup: the model refresh cloned the stored catalog twice (modelsStore.read already returns a fresh clone), ~6 ms per start",
+		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
+		package: "@earendil-works/pi-ai",
+		file: "dist/models.js",
+		stock: "9ae4c0e59640369a510d9c88875808db3bf0502719c490848a5f5f0dd5197ee5",
+		edits: [
+			[
+				'stored: stored ? withKnownModelTypes(structuredClone(stored)) : undefined,',
+				'stored: stored ? withKnownModelTypes(stored) : undefined, // LOCAL PATCH (muzzpi)',
+			],
+		],
+	},
+	{
+		id: "native-extension-load",
+		what: "startup: load .js extension bundles with Node's ESM loader and type-strip .ts extensions into a cache dir, instead of sending every file through jiti (which stays as the fallback)",
+		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
+		package: "@earendil-works/pi-coding-agent",
+		file: "dist/core/extensions/loader.js",
+		stock: "2e70ac3372a837139221b994a99e8430e5ef36efc3dc3b8d21de1fe186bbc461",
+		edits: [
+			[
+				'import { fileURLToPath } from "node:url";',
+				'import { fileURLToPath, pathToFileURL } from "node:url"; // LOCAL PATCH (muzzpi)',
+			],
+			[
+				LOADER_ANCHOR,
+				LOADER_ANCHOR + "\n" + LOADER_INSERT,
+			],
+			[
+				FIRST_EDIT_FROM,
+				FIRST_EDIT_TO,
 			],
 		],
 	},
