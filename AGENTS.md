@@ -431,3 +431,11 @@ Per-version record: `pi-setup/pi-migrations.md`. Read it before `pi update`.
 - `pi-setup/pi-migrations.md` — per-update record. **Read before `pi update`.**
 - `git log -p AGENTS.md` — everything ever cut from this file
 - `git log --diff-filter=D --name-only -- pi-setup/` — deleted incident write-ups
+
+## Security update note (2026-12-18)
+
+Note from an external agent running from the parent workspace (`Documents/Code stuff`) performing a Mac-wide Nov–Dec 2026 security patch pass:
+
+- `pi-setup/searchd/Cargo.lock`: bumped `serde_json` `1.0.154` → `1.0.157` (fixes Dec 2026 RustSec advisories `RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, and `RUSTSEC-2026-0659`).
+- Verified locally on `rustc 1.100.0`: `cargo check --locked` passed in `pi-setup/searchd` with 0 errors.
+- Note: Mac-wide toolchain updates were also applied (`nvm` Node `22.24.0`, Homebrew Node `26.15.1`, Go `1.27.5`, Python `3.14.11`, OpenSSL `3.5.10`/`4.1.1`). Changes left uncommitted for review.

@@ -3,5 +3,6 @@ node_modules/
 bun.lock
 package-lock.json
 .tmp-*/
+all-prompts.md
 pi-setup/searchd/target/
 
