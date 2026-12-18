@@ -62,7 +62,7 @@ describe("/agents models", () => {
 		const text = menus[0]!.component.render(100).map(strip).join("\n");
 		expect(text).toContain("delegate, oracle and review_code run on their own models");
 		expect(text).toMatch(/Their own models\s+current/);
-		expect(text).toContain("delegate, oracle, review_code → sonnet · high");
+		expect(text).toContain("delegate, oracle → deepseek-flash · high; review_code → helium · high");
 		menus[0]!.resolve({ id: "main", values: {} });
 		await done;
 		expect(readModelSource()).toBe("main");

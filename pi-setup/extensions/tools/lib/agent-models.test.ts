@@ -280,15 +280,15 @@ describe("modelViolation: the child must run on exactly what was asked for", () 
 	});
 
 	test("with nothing requested, only a model listed in agent-models.json may run", () => {
-		expect(modelViolation("anthropic/claude-opus-5-5", undefined, shipped)).toBeUndefined();
-		expect(modelViolation("openrouter/z-ai/glm-5.3-flash", undefined, shipped)).toBeUndefined();
-		expect(modelViolation("openrouter/deepseek/deepseek-v4.1-flash", undefined, shipped)).toContain("not one of the models");
-		expect(modelViolation("openrouter/anthropic/claude-sonnet-5.5", undefined, shipped)).toContain("not one of the models");
+		expect(modelViolation("antigravity/gemini-helium", undefined, shipped)).toBeUndefined();
+		expect(modelViolation("opencode/deepseek-v4.1-flash", undefined, shipped)).toBeUndefined();
+		expect(modelViolation("openrouter/z-ai/glm-5.3-flash", undefined, shipped)).toContain("not one of the models");
+		expect(modelViolation("anthropic/claude-opus-5-5", undefined, shipped)).toContain("not one of the models");
 	});
 
-	test("the shipped list names no Claude model outside the anthropic subscription provider", () => {
+	test("the shipped list keeps no Claude, OpenRouter or River model", () => {
 		for (const { id } of Object.values(shipped.models)) {
-			if (/claude|sonnet|opus|haiku/i.test(id)) expect(id.startsWith("anthropic/")).toBe(true);
+			expect(id).not.toMatch(/^(anthropic|openrouter|river)\//);
 		}
 	});
 

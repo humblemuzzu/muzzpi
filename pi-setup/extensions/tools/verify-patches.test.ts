@@ -202,28 +202,25 @@ describe("verify-patches.sh: pi entrypoint", () => {
 describe("verify-patches.sh: sub-agent models", () => {
 	test("a provider you have not logged in to yet warns, naming it, and the check still passes", () => {
 		const { models } = JSON.parse(readFileSync(join(PI_SETUP, "agent-models.json"), "utf8")) as { models: Record<string, { id: string }> };
-		const everyProviderButAnthropic = Object.values(models)
+		const everyProviderButDeepseek = Object.values(models)
 			.map((model) => model.id)
-			.filter((id) => id.includes("/") && !id.startsWith("anthropic/"));
-		const lines = modelsAudit(everyProviderButAnthropic.map((id) => id.replace("/", " ")));
+			.filter((id) => id.includes("/") && !id.startsWith("deepseek/"));
+		const lines = modelsAudit(everyProviderButDeepseek.map((id) => id.replace("/", " ")));
 		expect(verdict(lines, "sub-agents: agent-models.json")).toStartWith("PASS");
 		const warn = verdict(lines, "not logged in");
 		expect(warn).toStartWith("WARN");
-		expect(warn).toContain("not logged in to anthropic yet");
+		expect(warn).toContain("not logged in to deepseek yet");
 	}, 60_000);
 
 	test("a model its logged-in provider does not have fails", () => {
 		const lines = modelsAudit([
-			"anthropic claude-opus-5-5",
-			"anthropic claude-sonnet-5-5",
 			"deepseek deepseek-flash",
-			"deepseek deepseek-v4-pro",
-			"river deepseek-ai/DeepSeek-V4.1-Flash",
-			"openrouter z-ai/glm-5.3-flash",
+			"opencode deepseek-v4.1-flash",
+			"antigravity gemini-4-neon",
 		]);
 		const line = verdict(lines, "sub-agents: agent-models.json");
 		expect(line).toStartWith("FAIL");
-		expect(line).toContain("haiku → anthropic/claude-haiku-5-5: pi has no such model");
+		expect(line).toContain("helium → antigravity/gemini-helium: pi has no such model");
 		expect(verdict(lines, "not logged in")).toBeUndefined();
 	}, 60_000);
 });
