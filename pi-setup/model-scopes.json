@@ -2,6 +2,7 @@
   "antigravity": [
     "antigravity/gemini-4-neon",
     "antigravity/gemini-4-carbon",
+    "antigravity/gemini-helium",
     "antigravity/gemini-4-hydrogen",
     "antigravity/gemini-pro-orchestrator-neon",
     "antigravity/gemini-pro-orchestrator"

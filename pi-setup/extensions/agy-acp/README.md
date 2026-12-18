@@ -1,6 +1,6 @@
 # agy-acp — Safe-mode Google Antigravity ACP provider for Pi
 
-Brings Google Antigravity models (`antigravity/gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, and Orchestrator variants) into Pi through the official, unmodified `agy acp` binary using Option B safe mode: Pi's tools are exposed over a per-session loopback HTTP MCP server, and Pi's harness instructions are appended through Google's official `_meta.antigravity.systemPrompt.append` hook.
+Brings Google Antigravity models (`antigravity/gemini-4-neon`, `gemini-4-carbon`, `gemini-helium`, `gemini-4-hydrogen`, and Orchestrator variants) into Pi through the official, unmodified `agy acp` binary using Option B safe mode: Pi's tools are exposed over a per-session loopback HTTP MCP server, and Pi's harness instructions are appended through Google's official `_meta.antigravity.systemPrompt.append` hook.
 
 Initial implementation and performance pass: commit `d2399cc` (tested against `agy` CLI `1.6.0` and `@earendil-works/pi-coding-agent` `1.10.0`).
 
@@ -65,8 +65,8 @@ Verified directly against `agy 1.6.0`:
 - **Protocol:** ACP `protocolVersion: 1`, stdio JSON-RPC 2.0.
 - **Capabilities:** `mcpCapabilities.http: true`, `promptCapabilities.{image,audio,embeddedContext}: true`, `sessionCapabilities.{resume,close,load,list,fork,additionalDirectories}`, `_meta.antigravity.{tier,systemPrompt.append,autoReview,turnUsage}`.
 - **Session config options (`session/set_config_option`):**
-  - `model`: `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator` (bare slugs, no effort suffix).
-  - `thought_level`: `["low", "medium", "high", "xhigh"]` on Neon and Hydrogen; `["low", "medium", "high"]` on Carbon; empty on Orchestrator variants.
+  - `model`: `gemini-4-neon`, `gemini-4-carbon`, `gemini-helium`, `gemini-4-hydrogen`, `gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator` (bare slugs, no effort suffix).
+  - `thought_level`: `["low", "medium", "high", "xhigh"]` on Neon, Helium and Hydrogen; `["low", "medium", "high"]` on Carbon; empty on Orchestrator variants.
   - `mode`: `default`, `accept-edits`, `auto`, `plan`.
 - **Thinking-level cycling:** `buildThinkingLevelMap` sets unsupported levels (`off`, `minimal`, `max`) to `null` so Pi's `Shift+Tab` cycles only through real supported levels with no duplicates. Switching thinking mid-session works on the warm session; Google's backend hashes thinking config into its KV cache key, so a thinking switch pays one cache-rebuild turn before resuming ~95% cache hits.
 - **Usage telemetry semantics:**
@@ -83,7 +83,7 @@ By default Google's server compacts around 512k tokens; `agy`'s hard maximum is 
 Both sides are pinned to that exact ceiling:
 
 1. **`process.ts` (`buildAgyChildEnv`):** Sets `AGY_CLI_AUTO_COMPACT_OVERRIDE=75%` (if unset) alongside `AGY_CLI_DISABLE_AUTO_UPDATE=true`, `ANTIGRAVITY_SENTRY_SAMPLE_RATE=0`, `CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1`, `AGY_CLI_DISABLE_LATEX=1`, `AGY_CLI_GRAPHICS=off`, `AGY_CLI_OSC94=off`, and loopback `NO_PROXY`/`no_proxy`.
-2. **`pi-setup/settings.json`:** Sets `"reserveTokens": 262144` (`1,048,576 - 786,432`) in `compaction.modelOverrides` for all 5 `antigravity/*` models.
+2. **`pi-setup/settings.json`:** Sets `"reserveTokens": 262144` (`1,048,576 - 786,432`) in `compaction.modelOverrides` for all 6 `antigravity/*` models.
 3. **No double compaction:** If AGY compacts mid-turn on the backend, its lower `usage_update.used` overwrites `lastContextUsed`, keeping Pi below threshold. When Pi triggers `/compact`, the summarization call has zero tools (`isEphemeral = true`), runs in an isolated no-tool ACP session (`"Do not call any tools. Reply with plain text only."`), and `session_compact` resets the warm binding so the next turn starts cleanly from the summary.
 
 ---

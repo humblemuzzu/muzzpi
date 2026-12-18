@@ -41,6 +41,13 @@ export const SEED_MODELS: readonly DiscoveredModel[] = [
 		maxTokens: 65_536,
 	},
 	{
+		id: "gemini-helium",
+		name: "Gemini Helium",
+		efforts: ["low", "medium", "high", "xhigh"],
+		contextWindow: GEMINI_CONTEXT_WINDOW,
+		maxTokens: 65_536,
+	},
+	{
 		id: "gemini-4-hydrogen",
 		name: "Gemini 4 Hydrogen",
 		efforts: ["low", "medium", "high", "xhigh"],

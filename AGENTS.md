@@ -47,7 +47,7 @@ pi CLI (v1.10.0) — @earendil-works/pi-coding-agent
   └─ ollama                           → the Ollama app via /local
 ```
 
-Default: `antigravity` / `gemini-4-neon`, thinking `high` (sub-agents default to `deepseek/deepseek-flash` in `agent-models.json`), theme gruvbox,
+Default: `antigravity` / `gemini-helium`, thinking `high` (sub-agents default to `deepseek/deepseek-flash` in `agent-models.json`), theme gruvbox,
 `cacheWarming: "off"` (`prompt-cache` owns warming), `tuiMode: "fullscreen"`,
 `quietStartup: "header"` (`"regular"` restores normal scrollback), `markdown.mermaid: "final"`
 (`"streaming"` lexes the whole reply again every frame).

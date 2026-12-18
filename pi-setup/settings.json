@@ -1,10 +1,10 @@
 {
-  "lastChangelogVersion": "1.7.0",
+  "lastChangelogVersion": "1.10.0",
   "hideThinkingBlock": true,
   "defaultThinkingLevel": "high",
   "theme": "gruvbox",
   "defaultProvider": "antigravity",
-  "defaultModel": "gemini-4-neon",
+  "defaultModel": "gemini-helium",
   "skills": [
     "~/.config/agents/skills"
   ],
@@ -37,6 +37,7 @@
       "openrouter/z-ai/glm-5.3-flash": { "reserveTokens": 78576 },
       "antigravity/gemini-4-neon": { "reserveTokens": 262144 },
       "antigravity/gemini-4-carbon": { "reserveTokens": 262144 },
+      "antigravity/gemini-helium": { "reserveTokens": 262144 },
       "antigravity/gemini-4-hydrogen": { "reserveTokens": 262144 },
       "antigravity/gemini-pro-orchestrator-neon": { "reserveTokens": 262144 },
       "antigravity/gemini-pro-orchestrator": { "reserveTokens": 262144 }
@@ -47,7 +48,7 @@
     "+codemode"
   ],
   "enabledModels": [
-    "antigravity/gemini-4-neon",
+    "antigravity/gemini-helium",
     "deepseek/deepseek-flash",
     "ollama/inkling-2-mini:26b-a5b-nvfp4"
   ],
