@@ -19,7 +19,9 @@ const { ModelSelectorComponent } = await import(path.join(PI, "modes/interactive
 
 function picker(available: string[]) {
 	const items = available.map((entry) => {
-		const [provider, id] = entry.split("/");
+		const at = entry.indexOf("/");
+		const provider = entry.slice(0, at);
+		const id = entry.slice(at + 1);
 		return { provider, id, name: id, model: { provider, id, name: id } };
 	});
 	const c: any = Object.create(ModelSelectorComponent.prototype);
@@ -70,7 +72,9 @@ test("a scope whose models are unavailable is not offered, and a stale selection
 	const c = picker(ALL);
 	c.setScope("silk");
 	c.modelRuntime = { getAvailableSnapshot: () => available.map((entry) => {
-		const [provider, id] = entry.split("/");
+		const at = entry.indexOf("/");
+		const provider = entry.slice(0, at);
+		const id = entry.slice(at + 1);
 		return { provider, id, name: id };
 	}), getModel: () => undefined };
 	c.loadModelsFromSnapshot();

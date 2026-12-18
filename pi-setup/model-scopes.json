@@ -35,6 +35,20 @@
     "opencode-go/step-5",
     "opencode-go/subq-savant-1.4-free"
   ],
+  "fireworks": [
+    "fireworks/auto",
+    "fireworks/accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast",
+    "fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214",
+    "fireworks/accounts/fireworks/routers/kimi-k3p1-pro-ultrafast",
+    "fireworks/accounts/fireworks/routers/glm-latest",
+    "fireworks/accounts/fireworks/routers/glm-fast-latest",
+    "fireworks/accounts/fireworks/routers/glm-flash-latest",
+    "fireworks/accounts/fireworks/routers/kimi-latest",
+    "fireworks/accounts/fireworks/routers/kimi-fast-latest",
+    "fireworks/accounts/fireworks/routers/deepseek-flash-latest",
+    "fireworks/accounts/fireworks/routers/minimax-latest",
+    "fireworks/accounts/fireworks/models/minimax-m4"
+  ],
   "silk": [
     "silkcompute/deepseek-v4.1-flash-1214-uncensored",
     "silkcompute/kimi-k3.1-pro-uncensored",

@@ -288,6 +288,8 @@ note. Nothing stops an overnight run on a false alarm.
 | `/md` | | this chat as markdown, with or without tool calls and thinking |
 | `/deepseek` | | DeepSeek peak and off-peak clock |
 | `/local` | | run a local model (Inkling 2 Mini) through Ollama |
+| `/nexus` | | Fireworks Nexus: sign-in status, coding models, and saving the Nexus key into pi |
+| `/rate` | | rate this session for Nexus Auto (good\|bad [reason]) |
 | `/psst` | | the secrets vault: names, add a secret, which ones the agent gets |
 | `/resume` | `Ctrl+B` | pin a session to the top |
 
@@ -410,6 +412,7 @@ missing:
 | `RIVER_API_KEY` | DeepSeek V4.1 Flash via River, cheaper in DeepSeek's peak hours |
 | `EXA_API_KEY`, `CONTEXT_DEV_API_KEY`, `DEEPSEEK_API_KEY` | `web_search` providers, tried in that order (whichever are set) |
 | `CRAWLAPI_API_KEY` ([get one at crawlapi.dev](https://app.crawlapi.dev/keys)) | `read_web_page` and the crawlapi MCP server (site crawls) |
+| `nexus login`, then `/nexus connect` in pi | Fireworks Nexus Auto (`fireworks/auto`), its direct models, and the Ultra-fast badge |
 | `grok login` (Grok CLI, SuperGrok or X Premium+) | `x_search` |
 | `gh auth login` | the GitHub tools |
 | `ripgrep`, `trash` | `grep` and `find`, safe deletes |
@@ -446,7 +449,7 @@ muzzpi/
 ├── install.sh              ./install.sh pi | ghostty | herdr-ghostty | herdr-app | agy | opencode
 ├── AGENTS.md               the rules every agent reads first
 ├── pi-setup/
-│   ├── extensions/         19 extensions; tools/ holds the 33 tools
+│   ├── extensions/         21 extensions; tools/ holds the 33 tools
 │   ├── agents/             system prompt, working rules, sub-agent prompts
 │   ├── agent-models.json   which model each sub-agent runs on
 │   ├── permissions.json    what bash may never do

@@ -65,9 +65,9 @@ fi
 
 # ── pi core: the model picker's named scopes (opencode, silk, ...) ──
 if grep -q 'LOCAL PATCH (muzzpi): named model scopes' "$PI_DIST/modes/interactive/components/model-selector.js" 2>/dev/null; then
-    SCOPES_REPORT=$(python3 - "$PI_AGENT/model-scopes.json" "$PI_AGENT/models.json" <<'PY'
-import json, sys
-scopes_path, models_path = sys.argv[1:3]
+    SCOPES_REPORT=$(python3 - "$PI_AGENT/model-scopes.json" "$PI_AGENT/models.json" "$PI_PKG" <<'PY'
+import json, os, sys
+scopes_path, models_path, pkg_path = sys.argv[1:4]
 try:
     scopes = json.load(open(scopes_path))
 except (OSError, ValueError) as error:
@@ -77,6 +77,22 @@ try:
     providers = json.load(open(models_path)).get("providers") or {}
 except (OSError, ValueError):
     providers = {}
+builtin_cache = {}
+def builtin_ids(provider):
+    if provider in builtin_cache:
+        return builtin_cache[provider]
+    found = set()
+    path = os.path.join(pkg_path, "node_modules", "@earendil-works", "pi-ai", "dist", "providers", "data", f"{provider}.json")
+    try:
+        with open(path) as handle:
+            blob = json.load(handle)
+        for models in blob.values():
+            if isinstance(models, dict):
+                found.update(m["id"] for m in models.values() if isinstance(m, dict) and isinstance(m.get("id"), str))
+    except (OSError, ValueError, TypeError):
+        pass
+    builtin_cache[provider] = found
+    return found
 problems, ids = [], 0
 if not isinstance(scopes, dict) or not scopes:
     problems.append("model-scopes.json is not a non-empty object of scope name → ids")
@@ -92,7 +108,7 @@ else:
             ids += 1
             provider, model = entry.split("/", 1)
             declared = (providers.get(provider) or {}).get("models")
-            if declared is not None and model not in {m.get("id") for m in declared}:
+            if declared is not None and model not in {m.get("id") for m in declared} and model not in builtin_ids(provider):
                 problems.append(f"{entry} is not in models.json")
 if problems:
     print("PROBLEM " + "; ".join(problems))
@@ -376,6 +392,27 @@ if [ -f "$PI_AGENT/extensions/agents-ui/index.js" ] && [ ! -e "$PI_AGENT/extensi
 else
     fail "agents-ui: missing from the live extensions dir or settings.json, or subagent-inspector is still deployed" \
          "bash pi-setup/install.sh, then trash $PI_AGENT/extensions/subagent-inspector if it remains"
+fi
+
+# ── nexus: Nexus Auto model row + enabledModels entry + bundled extension ──
+if [ -f "$PI_AGENT/extensions/nexus/index.js" ] && \
+   python3 - "$PI_AGENT/models.json" "$PI_AGENT/settings.json" <<'PY'
+import json, sys
+models_path, settings_path = sys.argv[1:3]
+try:
+    providers = json.load(open(models_path)).get("providers") or {}
+    settings = json.load(open(settings_path))
+except (OSError, ValueError):
+    raise SystemExit(1)
+ids = {m.get("id") for m in (providers.get("fireworks") or {}).get("models") or []}
+enabled = settings.get("enabledModels") or []
+raise SystemExit(0 if "auto" in ids and "fireworks/auto" in enabled else 1)
+PY
+then
+    pass "nexus: fireworks/auto in models.json and enabledModels, extension bundled"
+else
+    fail "nexus: fireworks/auto model, enabledModels entry or the nexus extension is missing" \
+         "bash pi-setup/install.sh"
 fi
 
 # focus mode covers exactly pi's fullscreen chat rows, read from pi-tui's private getPrimaryScrollView()

@@ -332,8 +332,13 @@ export class ModelSelectorComponent extends Container {
             const defaultBadge = isDefault ? theme.fg("muted", " · default") : "";
             const cursor = isSelected ? theme.fg("accent", "→ ") : "  ";
             const currentMarker = isCurrent ? theme.fg("accent", "✓ ") : "  ";
-            const modelText = isSelected ? theme.fg("accent", item.id) : item.id;
-            const name = getDistinctModelName({ id: item.id, name: item.model.name });
+            // LOCAL PATCH (muzzpi): Fireworks models print their short name, not the
+            // `accounts/fireworks/…` resource path; other providers keep pi's id (name).
+            const fireworksLabel = item.provider === "fireworks"
+                ? (item.model.name?.trim() || item.id.split("/").filter(Boolean).at(-1) || item.id)
+                : undefined;
+            const modelText = isSelected ? theme.fg("accent", fireworksLabel ?? item.id) : (fireworksLabel ?? item.id);
+            const name = fireworksLabel ? undefined : getDistinctModelName({ id: item.id, name: item.model.name });
             const nameText = name ? theme.fg("muted", ` (${name})`) : "";
             const labelText = item.model.label ? theme.fg("muted", ` · ${item.model.label}`) : "";
             const providerBadge = theme.fg("muted", `[${item.provider}]`);
