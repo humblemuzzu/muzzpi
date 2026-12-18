@@ -2,6 +2,7 @@
   "models": {
     "deepseek-flash": { "id": "deepseek/deepseek-flash", "about": "DeepSeek V4.1 Flash, DeepSeek API" },
     "opencode-flash": { "id": "opencode/deepseek-v4.1-flash", "about": "DeepSeek V4.1 Flash 1214 via OpenCode; plain \"deepseek flash\" means deepseek-flash" },
+    "deepseek-flash-uf": { "id": "fireworks/accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast", "about": "DeepSeek V4.1 Flash 1214 Ultra-fast via Nexus (Fireworks)" },
     "neon": { "id": "antigravity/gemini-4-neon", "about": "Gemini 4 Neon via Antigravity, thinking low/medium/high/xhigh" },
     "helium": { "id": "antigravity/gemini-helium", "about": "Gemini Helium via Antigravity, thinking low/medium/high/xhigh" },
     "main": { "id": "$main" }

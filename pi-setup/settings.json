@@ -50,7 +50,6 @@
   "enabledModels": [
     "antigravity/gemini-helium",
     "deepseek/deepseek-flash",
-    "fireworks/auto",
     "fireworks/accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast",
     "ollama/inkling-2-mini:26b-a5b-nvfp4"
   ],

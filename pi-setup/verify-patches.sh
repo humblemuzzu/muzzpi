@@ -406,10 +406,10 @@ except (OSError, ValueError):
     raise SystemExit(1)
 ids = {m.get("id") for m in (providers.get("fireworks") or {}).get("models") or []}
 enabled = settings.get("enabledModels") or []
-raise SystemExit(0 if "auto" in ids and "fireworks/auto" in enabled else 1)
+raise SystemExit(0 if "auto" in ids and "fireworks/accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast" in enabled else 1)
 PY
 then
-    pass "nexus: fireworks/auto in models.json and enabledModels, extension bundled"
+    pass "nexus: fireworks models in models.json, deepseek-flash-UF in enabledModels, extension bundled"
 else
     fail "nexus: fireworks/auto model, enabledModels entry or the nexus extension is missing" \
          "bash pi-setup/install.sh"
