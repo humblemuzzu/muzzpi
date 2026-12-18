@@ -2,34 +2,16 @@
 
 Read by pi and other coding agents at session start. Facts and rules only.
 
-This repo is muzzpi: a portable pi harness in `pi-setup/`, deployed to
-`~/.pi/agent/` by `./install.sh pi` (→ `pi-setup/install.sh`), plus Ghostty
-config in `ghostty/` (`./install.sh ghostty`), and two optional, separate herdr setups in
-`herdr/` (see its README): herdr in Ghostty (`herdr/in-ghostty/`, `./install.sh
-herdr-ghostty`, alias `herdr`) and the Herdr Mac app (`herdr/app/`, `./install.sh herdr-app`).
-They share no settings and neither installer touches the other's files; keep it that way. `agy/` (`./install.sh agy`)
-sets up Google's Antigravity CLI and shares nothing with `pi-setup/`: **`agy/rules` and `agy/skills` never name pi or
-its tools** (the base setup works without pi); everything that runs pi lives in `agy/workers/` (`--with-workers`). Never
-hand agy's OAuth to another tool or use agy as a raw model proxy (Antigravity terms §6); `agy -p` as a subagent is allowed. `opencode/`
-(`./install.sh opencode`) is likewise separate. agy reads public pages only with the `crawl` CLI (its MCP sign-in did
-not survive sessions), denies `read_url(*)` and `execute_url(*)` (routing browser work to our isolated `chrome-devtools` MCP instead of `/browser`); OpenCode uses crawlapi's hosted MCP (OAuth) and denies `webfetch` by
-permission and by policy (its `explore` agent re-allows it after user rules). agy's reply format is a rule plus a
-`PreInvocation` hook re-sent each turn: a rule alone fades in long conversations. OpenCode's rule goes in `instructions`, never a global `AGENTS.md`, which would
-stop it reading `~/.claude/CLAUDE.md`. README.md is the public pitch; keep its numbers true when the facts change.
+This repo is muzzpi: a portable pi harness in `pi-setup/` (`./install.sh pi`), Ghostty
+config in `ghostty/` (`./install.sh ghostty`), two optional separate herdr setups in `herdr/`
+(`herdr/in-ghostty/` → `./install.sh herdr-ghostty`; `herdr/app/` → `./install.sh herdr-app`),
+plus standalone `agy/` (`./install.sh agy`) and `opencode/` (`./install.sh opencode`).
+Keep every installer isolated — none touches another's files. `README.md` is the public pitch; keep its numbers true.
 
-**herdr is opt-in: never wire it into `install.sh pi` or `ghostty`.**
-`ghostty/config` holds only `config-file = ?herdr-keys` (a no-op without the
-file). `herdr/in-ghostty/ghostty-keys` makes ⌘ keys type herdr's prefix as bytes
-(`text:\x02c` = ctrl+b c), so a binding changes in it and `herdr-keys.toml`
-together. The installer merges into the user's herdr config (`# muzzpi` lines,
-a marked block whose `BEGIN` line must never change) and refuses clashes; **herdr drops its whole config on any parse
-error**, so it runs `herdr config check` before every swap.
-
-The Herdr Mac app learns pi's state from pi's own OSC 7501 reporter (it answers pi's `7501;?` query); our
-pickers report `blocked` through `ctx.ui.custom`'s `blocked` option. Start pi there via `zsh -lic`:
-herdr-core terminals skip `~/.zshrc` (no API keys). Its mods are named `muzz-*`. Its
-`layout.set` sends the whole tree: merge `layouts/.state/main.json` `nodes` in first, or the
-user's clicks (sidebar width, open panel) reset.
+- **`agy/` shares nothing with `pi-setup/`:** `agy/rules` and `agy/skills` never name pi or its tools; pi workers live in `agy/workers/` (`--with-workers`). Never extract agy OAuth or repurpose agy as a raw model proxy (Antigravity terms §6); unmodified `agy acp` and `agy -p` are allowed. agy reads public pages only with `crawl` CLI, denies `read_url(*)` / `execute_url(*)` (routing browser work to isolated `chrome-devtools` MCP), and keeps its reply format via rule + `PreInvocation` hook.
+- **`opencode/`** uses crawlapi's hosted MCP (OAuth), denies `webfetch` by permission and policy (`explore` re-allows it after user rules), and puts its rule in `instructions` (never global `AGENTS.md`, which blocks `~/.claude/CLAUDE.md`).
+- **`herdr` is opt-in (never wire into `install.sh pi` or `ghostty`):** `ghostty/config` keeps only `config-file = ?herdr-keys`. `herdr/in-ghostty/ghostty-keys` sends `text:\x02c` bytes, so edit it and `herdr-keys.toml` together. The installer merges a `# muzzpi` marked block (never change its `BEGIN` line) and runs `herdr config check` before swapping (herdr drops its whole config on parse error).
+- **Herdr Mac app:** learns pi state from OSC 7501 (`7501;?`); pickers report `blocked` via `ctx.ui.custom`'s `blocked` option; start pi via `zsh -lic` (herdr-core skips `~/.zshrc`); mods are `muzz-*`; merge `layouts/.state/main.json` `nodes` before `layout.set` or user pane sizes reset.
 
 ## Rules for editing this file
 
@@ -95,11 +77,7 @@ sub-agents keep pi's 5m; a response served from extra usage drops it to 5m. Knob
 re-reads the entry (`max_tokens: 1`) at 90% of its TTL (the payload's label or the reply's
 `cacheWrite1h` receipt, the shorter), never past 95%, never for an idle session, until the reads
 cost one rebuild. Reads are `cache-ping` entries: `/stats` and a child's run usage count them, the
-child stall watchdog does not. **Keep pi's `cacheWarming` off**: it would double the reads. Compaction
-(parent only) replays the capture plus a summary instruction (pi's checkpoint format plus droid's
-continuation rules, `cache-compaction.ts`); any doubt runs pi's own, which lacks those rules. Models
-compact above 970k (`compaction.modelOverrides`, reserve = window − 970k). `cache-report.py` shows what was rebuilt after
-expiry and what the gap waited on, and `cache/prefix-breaks.jsonl` (main session) names what changed first when a prefix broke; `PI_ANTHROPIC_METER_LOG=<file>` logs the plan meter per request.
+child stall watchdog does not. **Keep pi's `cacheWarming` off**: it would double the reads. Compaction (parent only) replays the capture plus a summary instruction (`cache-compaction.ts`); any doubt runs pi's own. 1M models compact at 970k (`reserve = window − 970k`), except `antigravity/*` which compacts at agy's 75% ceiling (`786,432`, `reserveTokens: 262144`). `cache-report.py`, `cache/prefix-breaks.jsonl`, and `PI_ANTHROPIC_METER_LOG=<file>` diagnose breaks and meter state.
 
 ### System prompt assembly
 
@@ -139,12 +117,12 @@ bash pi-setup/verify-patches.sh     # read-only audit; each FAIL prints its fix
 |---|---|---|
 | `resource-loader.js` | pi core `dist/core/` | suppresses extension tool-conflict boot errors |
 | `session-selector.js` + `keybindings.js` | pi core | session pinning, `Ctrl+B` in `/resume`; pins in `~/.pi/agent/pinned-sessions.json` (user data) |
-| `session-manager.js` + `session-selector-search.js` | pi core | fast `/resume`: a tool result is counted without being decoded, each file's info cached by size+mtime in memory and per directory on disk (`<agent dir>/cache/session-info/`, one JSON per session dir), a keystroke that extends the query re-matches only the last matches; the list, matches and order stay stock's |
-| `model-selector.js` | pi core `dist/modes/interactive/components/` | the `/model` picker's named scopes: `<agent dir>/model-scopes.json` maps a tab name to `provider/model` ids (source `pi-setup/model-scopes.json`, copied by `install.sh`) and every non-empty one follows `scoped` in `Tab`'s cycle — `opencode` (curated OpenCode Go ids) and `silk` (all of Silk Compute). That allowlist is why `enabledModels` can stay short. Without the file the picker has stock's two scopes; the old single-list `opencode-scope.json` still works as the `opencode` tab. Silk Compute is an `openai-completions` provider keyed by `$SILK_API_KEY`; its prefix cache is automatic, so `models.json` sends no `prompt_cache_key`, retention or store field |
-| `mcp-index.js` | pi core `dist/extensions/mcp/index.js` | lazy MCP connect (stock connects every enabled server at every session start); a server's `idleTimeout` (s) closes its transport when unused |
-| **pi-tui width patch** | **every** pi-tui copy | conservative grapheme widths; without it the TUI smears on Indic/exotic unicode |
-| **our bundle** | `dist/muzzpi-bundle/`, `pi` → its launcher `pi` | what pi runs: the patched files, bundled; stale after any change to them. The launcher sets `MallocLargeCache=0` (macOS kept ~640 MB of freed buffers per long session) for pi alone: `cli.js` drops it, so nothing pi runs inherits it |
-| speed patches | `pi-core-patches/text-patches.mjs` | edits to `interactive-mode.js` (`tool-row-result`), `migrations.js` (first line of top-level `.jsonl`), pi-ai `models.js` (one `structuredClone`, not two), `core/models-store.js` (read shares the deep-frozen stored entry), `loader.js` (native extension loading: Node ESM + virtual-module shims, `.ts` type-stripped once into `<agent dir>/cache/native-ts/`, jiti stays the fallback; `registerHooks` needs Node ≥ 22.15), `core/skills.js` and `core/prompt-templates.js` (parsed frontmatter cached per file by size+mtime in `<agent dir>/cache/`); each applied only to the stock file (sha256) it was made on, a drifted one is skipped (pi stays correct, slower) until re-derived (`streaming-markdown` retired in 1.9.1: upstream pi-tui now ships `lexReusingInline`) |
+| `session-manager.js` + `session-selector-search.js` | pi core | fast `/resume`: unparsed tool-result counts, per-dir size+mtime cache (`cache/session-info/`), incremental query narrowing; stock order/matches |
+| `model-selector.js` | pi core `dist/modes/interactive/components/` | `/model` named scopes from `model-scopes.json` (`antigravity`, `opencode`, `silk`) cycling after `scoped` on `Tab` (lets `enabledModels` stay short; legacy `opencode-scope.json` still works). Silk Compute (`$SILK_API_KEY`) caches automatically — send no `prompt_cache_key`/retention/store |
+| `mcp-index.js` | pi core `dist/extensions/mcp/index.js` | lazy MCP connect + per-server `idleTimeout` (s) transport close |
+| **pi-tui width patch** | **every** pi-tui copy | conservative grapheme widths; prevents TUI smear on Indic/exotic unicode |
+| **our bundle** | `dist/muzzpi-bundle/`, `pi` → launcher | bundled patched files (~45% faster boot); launcher sets `MallocLargeCache=0` for pi alone (`cli.js` drops it so children never inherit) |
+| speed patches | `pi-core-patches/text-patches.mjs` | sha256-gated edits (native ESM extension loader with `.ts` cache in `cache/native-ts/` needing Node ≥ 22.15, jiti fallback; skill/prompt frontmatter caches; `tool-row-result`, `migrations`, single-clone models, frozen store); drifted ones skip safely until re-derived |
 | extension bundles | `~/.pi/agent/extensions/` | `.js` only; a stray `.ts` shadows its bundle |
 | MCP config | `~/.pi/agent/mcp.json` | every server has a `description`; no `-builtin:mcp` in `settings.json` |
 | sub-agent models | `~/.pi/agent/agent-models.json` | valid, every id listed by `pi --list-models` |
@@ -176,18 +154,7 @@ bare `pi update <source>` reported success without installing).
 
 ### Removed — do not reinstall
 
-`pi-context`, `todos.ts`, `pi-web-access`, `pi-tasks` (array params arrived
-JSON-stringified), `@tomooshi/condensed-milk-pi` (**reported failed git
-commands as successes**), `claude-agent-sdk-pi`, `@sting8k/pi-vcc`,
-`pi-computer-use`, `pi-gpt-config`, `pi-ask`, `pi-grok-cli`, `pi-claude-bridge`,
-`lsp-pi`, `pi-powerline-footer`, `pi-anycopy`, `pi-autoresearch` (its
-`promptGuidelines` flip mid-session, re-writing the prompt cache),
-`pi-token-burden`, `@marckrenn/pi-sub-bar`, `pi-tool-display` (it re-wrote
-the whole context on every LLM call), `@benvargas/pi-claude-code-use`,
-`pi-mcp-adapter` (it writes `-builtin:mcp` into `settings.json`; pi's built-in
-client replaces it), `pi-codex-goal` (vendored as `extensions/goal`; the npm
-copy would register the goal tools twice).
-`verify-patches.sh` `REMOVED_PKGS` must match this list; it fails on any trace.
+`verify-patches.sh` `REMOVED_PKGS` enforces the full ban list (fails on any trace) — notably never reinstall `pi-mcp-adapter` (writes `-builtin:mcp`), `pi-codex-goal` (vendored as `extensions/goal`), `@tomooshi/condensed-milk-pi` (reported failed git commands as success), `pi-autoresearch` (mutated `promptGuidelines` mid-session), `pi-tool-display` (rewrote context every call), or `pi-tasks`.
 
 ### One install, no duplicates
 
@@ -219,31 +186,11 @@ makes connecting lazy: a server starts when a script names it (whole `__` segmen
 case, so `cloudflare_docs` never starts `cloudflare`), a discovery
 call (`api()` included) or resource tool needs it, or `/mcp` runs; a failed one is retried on the
 next call that needs it. Only `direct`-exposure servers connect at startup.
-Rarely used servers stay in the file with `"enabled": false`; `/mcp` turns one on.
+Rarely used servers stay in `pi-setup/mcp.json` with `"enabled": false`; `/mcp` turns one on.
 
-| Server | Notes |
-|---|---|
-| `chrome-devtools` | **stdio**, pinned `chrome-devtools-mcp@1.14.0`: perf traces + Insights, Lighthouse, network, console, heap, Puppeteer |
-| `crawlapi` | hosted, `Authorization: Bearer ${CRAWLAPI_API_KEY}` (no OAuth); `site` + `account` from codemode |
-| `astro` | `127.0.0.1:8089/mcp`; runs inside the Astro Mac app (Settings → MCP Server) |
-| `paper` | `127.0.0.1:29979/mcp`; inside Paper Desktop, **read+write** on the open file |
-| `cloudflare*` | remote HTTP; `cloudflare` and `cloudflare-bindings` use OAuth |
+**chrome-devtools flags are load-bearing.** Keep `--isolated`, `--no-usage-statistics`, `--no-performance-crux`, `CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY=1`, `"cwd": "/tmp"` (otherwise `npx` reads `~/package.json`'s bun `devEngines` and fails `EBADDEVENGINES`), and a pinned version (never `@latest`; `verify-patches.sh` checks the pin). Its arg parser only warns on typos — confirm flags by startup notices disappearing.
 
-**chrome-devtools flags are load-bearing.** `--isolated` (1.14 defaults to it only
-while no profile or browser is named; a persistent profile is readable by the agent),
-`--no-usage-statistics` + `--no-performance-crux` (both default ON; telemetry
-to Google, trace URLs to CrUX). **Its arg parser is not strict** — a misspelled
-flag is only warned about (`Unknown arguments`); confirm a flag by its startup
-notice disappearing. `CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY=1` stops it applying
-an ambient `~/.config/cd4a/config.json`. **Keep `"cwd": "/tmp"`**: from any folder
-under `~` without its own package.json, npx reads `~/package.json`'s bun
-`devEngines` and refuses to start (`EBADDEVENGINES`).
-Pin the version, never `@latest`: a lazy spawn re-resolves on every cold start (`verify-patches.sh` checks the pin).
-File-writing tools are confined to the OS temp dir.
-
-`auth` takes only `{ "provider": "<pi login>" }`; the adapter's `"oauth"` or
-`false` fails validation. OAuth needs no key: a server that answers 401 needs
-sign-in, `/mcp login <server>` or `pi mcp login <server>` from a shell. Tokens live in `~/.pi/agent/mcp-auth.json` (mode 0600).
+`auth` takes only `{ "provider": "<pi login>" }` (not `"oauth"`/`false`). OAuth servers returning 401 use `/mcp login <server>` (`~/.pi/agent/mcp-auth.json`, mode 0600).
 
 ## Extensions (`extensions/`)
 
@@ -256,28 +203,20 @@ There is **no** disabled state; delete or move out to disable. The live dir also
 holds other installers' TypeScript, leave it: `herdr-agent-state.ts` (herdr),
 `broski-link/` (the Broski bridge), and an old `herdr-app-status.ts` until `./install.sh herdr-app` moves it aside.
 
-| Extension | Purpose |
+| Extension | Non-obvious invariants |
 |---|---|
-| `system-prompt.ts` | parent template / sub-agent generated prompt |
-| `anthropic-sub.ts` | Claude-plan billing: scrubs the trigger phrases, the 1h/5m cache TTL, warns on a refusal, `PI_ANTHROPIC_PAYLOAD_LOG` feeds `cache-diag.py`. Parent and children |
-| `prompt-cache.ts` | the cache keep-alive and compaction read from the cache (see Prompt cache). Keep-alive in parent and children, compaction parent only; `PI_CACHE_COMPACTION_MAX_AGE_SEC` overrides compaction's age limit |
-| `session-name.ts` | auto session naming on DeepSeek Flash, thinking off (`ctx.modelRegistry.complete`; the main model without a DeepSeek key) |
-| `stats/` | `/stats`, Ctrl+Shift+S — analytics over pi, Claude Code, Codex, OpenCode and Antigravity sessions + git. Prices and the usage readers are Broski's stats core, vendored in `stats/core/`: never edit it here; change it in Broski and run `bun sync-core.ts <broski checkout>` (`core.test.ts` fails on drift). Per-harness ledgers in `<agent dir>/cache/stats` keep sessions whose source is gone (Claude prunes after 30 days): never delete them casually. Bump `ledger.ts` `VERSION` when a parser's output changes; new prices re-read on their own. OpenCode and agy are read via the `sqlite3` CLI, read-only. Nothing may reach the model: no tools, no `sendMessage`. The widget reads pi's ledger only, never a cold parse |
-| `notify.ts` | OSC 777 desktop notifications |
-| `md-export.ts` | `/md` session → markdown |
-| `command-palette/` | `/help`, Ctrl+Shift+P: every command, shortcut and skill; enter runs ours, types pi's own into the editor |
-| `theme-studio/` | `/theme`, Ctrl+Shift+K — live pi + Ghostty theme/font/cursor/opacity preview. Esc reverts, Enter keeps. Writes the Ghostty config at `PI_STUDIO_GHOSTTY_CONFIG` or the default path |
-| `editor/` | box-drawn editor, clipboard image paste, one meta row below (cache, `setStatus` texts, diff); `/hud` / Ctrl+Shift+I opens the detail view. Labels take `priority` (narrow drops lowest) and `when: "idle"\|"detail"`. Values stay plain text (the user reads them); colour only for an alert |
-| `deepseek-peak/` | `/deepseek` + peak/off-peak clock in the editor border; the label shows only while DeepSeek is in use (main model or a live sub-agent). Chinese public holidays are off-peak: `CHINA_HOLIDAYS` (in Broski's stats core, re-exported by `peak.ts`) needs each November's State Council notice |
-| `agents-ui/` | the background agents on screen: a dock under the editor (one grey line; `/agents dock line\|full\|off`), `↓` to manage, `/agents` / Ctrl+Shift+A list, full-screen view per agent. Parent-only; see Sub-agents |
-| `local-model.ts` | `/local` loads an `ollama` model and switches to it; bare system prompt for `ollama` and `llama.cpp` |
-| `agy-acp/` | safe-mode `antigravity/*` provider over unmodified `agy acp` (no `--agent` strip, no token access), Option B loopback HTTP MCP bridge for Pi tools (`alwaysLoad` + SSE keepalives + 120s poll escalation), `75%` (786k) compaction ceiling, and `agy usage --json` HUD label |
-| `guardrails/` | comment gate on `edit` / `write` |
-| `you-should-know/` | `/ysk` side agent on deepseek-flash. **Off until `/ysk on`**; costs per check |
-| `ideas/` | `/idea <text>` parks an idea per project, `pi:` in front (or any idea in the repo holding `pi-setup/extensions/ideas`) files it under the harness; `/idea` lists. `<agent dir>/ideas/*.jsonl` is append-only user data, never rewritten; the `.md` views are regenerated. `cli.js` is herdr's ⌘I popup. Parent only |
-| `focus/` | `/focus`, Ctrl+Shift+H: covers only pi's fullscreen chat rows (`viewport.ts` reads pi-tui's private chat height; `verify-patches.sh` checks it) with the session as prompts and answers. It holds the keyboard so pi does not scroll the hidden chat and **forwards every key it does not own to pi's editor**. Goal and /ysk prompts are recognised by `tools/lib/injected-prompts.ts`: their senders must build them from it. Parent only |
-| `goal/` | `/goal` (`/goal strict <task>` sends `create-goal.md`) and the goal tools; pi-codex-goal 0.6.1 (MIT) plus 0.7.7's `waiting` status, compaction filter, full objective after a compaction and overflow pauses, and 0.7.11's strict `create_goal` schema and pi's own clipboard, retry and control-character helpers, with trimmed model text and guarded timers; not its delivery-ownership rewrite, below-editor widget or envelope removal. Merge upstream by running `port-harness/goal-upstream-tests.mjs` on the old and new code and diffing the failures. Keep its stored entry type `pi-codex-goal`: old sessions' goals load by it. A continuation delivered after its goal stopped is rewritten once and stored as a `context_edit`; ones that ran are never rewritten |
-| `tools/` | custom tools |
+| `anthropic-sub.ts` | Claude-plan billing: scrubs trigger phrases, 1h/5m TTL, `PI_ANTHROPIC_PAYLOAD_LOG`. Parent + children |
+| `prompt-cache.ts` | Keep-alive (parent + children) and cache compaction (parent only); `PI_CACHE_COMPACTION_MAX_AGE_SEC` |
+| `session-name.ts` | Auto-names on DeepSeek Flash thinking off (falls back to main model without key) |
+| `stats/` | `/stats` (Ctrl+Shift+S). `stats/core/` is vendored from Broski: edit there and run `bun sync-core.ts <broski>` (`core.test.ts` catches drift). Per-harness ledgers in `cache/stats` preserve pruned history — never delete casually; bump `ledger.ts` `VERSION` on parser changes. OpenCode/agy read via `sqlite3` read-only. Never expose to model; widget reads pi's ledger only |
+| `editor/` | Box editor + meta row + `/hud` (Ctrl+Shift+I). Labels take `priority` and `when: "idle"\|"detail"`; values stay plain text, colour only for alerts |
+| `deepseek-peak/` | Editor border clock shown only while DeepSeek is active; `CHINA_HOLIDAYS` (in `stats/core/`) needs each November's notice |
+| `local-model.ts` | `/local` (`ollama`) and `/llama` (`llama.cpp`): replaces prompt with bare crib; never widen those two gates |
+| `agy-acp/` | Safe-mode `antigravity/*` provider over unmodified `agy acp` (no `--agent`/`excludeDefaultComponents`, no token access), Option B loopback MCP bridge (22 always-open + 15 lazy + 120s `pi_poll_tool`), 75% (786k) ceiling, background pre-warm, `/agy` + quota HUD; see `extensions/agy-acp/README.md` |
+| `you-should-know/` | `/ysk` side agent on deepseek-flash; **off until `/ysk on`** |
+| `ideas/` | `<agent dir>/ideas/*.jsonl` is append-only user data (`.md` views regenerated); `cli.js` is herdr's ⌘I popup. Parent only |
+| `focus/` | `/focus` (Ctrl+Shift+H): reads pi-tui's private chat height (`verify-patches.sh` checks it), forwards unowned keys to editor; goal/`/ysk` prompts must build from `tools/lib/injected-prompts.ts`. Parent only |
+| `goal/` | Vendored pi-codex-goal (`pi-codex-goal` entry type must stay for old sessions); merge upstream via `port-harness/goal-upstream-tests.mjs`; post-stop continuations rewrite once as `context_edit` |
 
 ### guardrails — the comment gate, and where the rules live
 
@@ -377,75 +316,17 @@ on the first chart, never at startup. Its PNG reaches the script inside `structu
 
 ### searchd — the index behind find and grep
 
-`pi-setup/searchd` (Rust, ripgrep's `ignore`/`grep-*` crates) answers both tools over
-`~/.pi/agent/searchd/searchd.sock`; `lib/searchd.ts` is the client. **Any refusal, error or
-ack over 100 ms runs `rg`**: the tools never depend on it; nothing touches it at pi startup.
-- **In a repo answers equal rg's or it refuses**; `cargo test` (fuzz included) and `searchd
-  selftest` are the contract. Outside repos it may leave out skipped and unreadable folders and must
-  say so. **Bump `Cargo.toml`'s version with any behaviour change** (stamps are per pair).
-- **Skips** (`rules.rs`) are `F_SKIP` nodes; dependency/build names only outside a repo; a repo
-  holding a skip goes to rg. `~/Desktop|Documents|Downloads` stay gated until a search inside asks
-  (`Gate`, `unlocked.json`). **A glob only narrows**, never lists a .gitignored file.
-- **One FSEvents stream on one root**, noise cut by exclusion paths (several paths broke event
-  order). **Never exclude `/System`** (nothing arrives); a deaf stream restarts without them.
-- **`sync` matches its cookie by event id and keeps `FlushSync`.** Folders compare by ctime.
-  Ungrafted folders read stale (`NOT_GRAFTED`); a root re-walk drops in-flight batches. Over 50k
-  folders a scope trusts the feed.
-- **Credential files never enter the index** (`is_secret`); segments carry `index_rules` and a
-  crc checked at open, so a rule change purges them.
-- **Budgets** (`main.rs`): disk floor max(5 GiB, 5%), 4 GiB cap, index after 120 s unchanged,
-  a rebuild per 600 s at most; `status.indexBlocked` says why it stopped.
-- **Starts only on a passing stamp** (`selftest.json`, `ok`); another rg re-checks first, and `ok:
-  false` is final for that pair (the client respawns every 60 s). No responsible app, bad HOME or
-  data dir: exit before walking. Log: `<data dir>/searchd.log`.
-- **Searches only for clients of the daemon's own app** (`same_app`); others get `status` and
-  `shutdown`. Every wait is bounded (rg after 8 s). No Full Disk Access; placeholders are never
-  read. `searchd uninstall` removes it. Protocol lines start `{"type":"searchd_`.
+`pi-setup/searchd` (Rust, ripgrep crates) serves both tools over `~/.pi/agent/searchd/searchd.sock` (`lib/searchd.ts`); **any refusal, error, or >100 ms ack falls back to `rg`** (never touched at pi startup; wait capped at 8 s).
+- **Contract:** inside repos answers must equal `rg` or refuse (`cargo test` + `searchd selftest` + `selftest.json` stamp). **Bump `Cargo.toml` version on any behavior change.** A glob only narrows, never lists `.gitignored` files.
+- **Safety & FSEvents:** credential files (`is_secret`) never enter the index; single FSEvents stream on one root — **never exclude `/System`** (silences events); `same_app` restricts search to the daemon's app; no Full Disk Access (`~/Desktop|Documents|Downloads` gated in `unlocked.json`); `searchd uninstall` removes it.
 
 ### Sub-agents
 
-- **One spawn path:** the six agent tools go through `lib/agent-runs.ts` (queue of 16, background,
-  notifications), `read_web_page` through `run-sub-agent.ts`; both start the child
-  with `pi-spawn.ts` `startChild`, in RPC mode (task over stdin, closed on `agent_settled`). RPC
-  gives a child `hasUI`: its dialogs are answered cancelled, and `approval.ts` treats
-  `PI_SUBAGENT_TOOLS` as no UI.
-- **Agent tools always run in the background**: the call returns a `continueId` at once, everywhere.
-  A session `wakeable()` says can be woken (TUI or RPC parent) gets results once, as one `agent-result`
-  message per batch (`triggerTurn` + `deliverAs: "steer"`) unless `agents stop` took them; a child or a
-  `-p` run gets each as a steer and is held at `agent_before_settle` while its agents run, beside its
-  bash jobs (one `JOB_STATUS_KEY` heartbeat for both). The six are `exposure: "model-only"`, so a
-  codemode script can neither see nor call them. Esc does not stop them. `session_shutdown` does, and adds unreported results to the session unwoken; on
-  `/reload` the new load continues them (`takeReloadHandoff`).
-- **All six persist `<agent>-<uuid>` sessions**; `unresumableReason` refuses another agent's id
-  (pre-`AGENT_NAMED_IDS_SINCE` ids are all `delegate-`, so chad may resume those). `continueId`
-  steers a running run and continues a finished one, after `session-repair.ts` gives every call a
-  killed child left open an error result (pi's own orphan placeholder says nothing).
-- **`agents-ui` owns no run state.** It reads `muzzpi:agent-runs` and acts through
-  `muzzpi:agent-runs:control` (`AgentRuns.control`: steer / continue / stop / stopAll; the answer or
-  refusal comes back as `RunSnapshot.control`, a stop in progress as `stopping`). Its dock widget
-  stays mounted and renders no lines when hidden; it ticks (`clock.frame`) only while a background
-  run runs: once a second at rest, every 250 ms while it has the focus or a view is open (each tick is
-  a whole-transcript frame). A UI stop is still reported to the main agent (`delivered` stays false).
-- **Never bind `ctrl+x`: it is pi's copy key** (`app.message.copy`); stop-all is `X` twice in the
-  dock or list. `↓` takes the dock only from an empty editor. The agent view's input takes every
-  printable key, so its actions sit on ctrl keys.
-- **The six agent tools render with `renderShell: "self"`** (`lib/agent-inline.ts`): a background
-  launch is one line, and its call header hides itself through the row's shared `state`.
-  `install.sh` drops `RETIRED_EXTENSIONS` instead of carrying them over.
-- **A parent keeps a child's conversation slimmed** (`slimMessages`) when the child has its own
-  session (`continueId`): never put full transcripts back in `details`.
-- **Models come from `pi-setup/agent-models.json` only** — see Sub-agent models.
-- **The spawn graph is acyclic and pinned by `tool-contract.test.ts`:** the only agent→agent edge is
-  `delegate → finder`, depth ≤ 2. chad has no `chad`/`delegate` (a swarm that spawns swarms is a
-  fork bomb) and no `oracle`/`finder`/`librarian` (it already has their tools).
-- **Don't use `--no-tools`** for sub-agents: it empties the registry; nothing can be re-activated.
-- **A child reply that repeats itself** (`lib/repetition.ts`, droid's thresholds; symbol-only units
-  ignored) is aborted and re-prompted, twice at most; the third time the child is stopped.
-- **Children load only `CHILD_EXTENSIONS`** (tools, system-prompt, guardrails, anthropic-sub, prompt-cache) via
-  `--no-extensions -e`, plus `-e builtin:codemode` when their tools include `codemode` (a script
-  reaches only the child's tools; `--no-extensions` drops pi's built-ins too). An extension a child
-  needs goes in that list; `PI_SUBAGENT_ALL_EXTENSIONS=1` restores the full set; `verify-patches.sh`
-  fails if pi changes what `--no-extensions` keeps.
+- **One spawn path:** the six agent tools use `lib/agent-runs.ts` (queue of 16), `read_web_page` uses `run-sub-agent.ts`; both call `pi-spawn.ts` `startChild` in RPC mode (task over stdin, closed on `agent_settled`; dialogs answered cancelled; `PI_SUBAGENT_TOOLS` treated as no UI by `approval.ts`).
+- **Always background (`exposure: "model-only"`):** returns `continueId` immediately; wakeable parents receive batched `agent-result` steers (`triggerTurn`); children and `-p` runs hold at `agent_before_settle` beside bash jobs. Esc does not stop them; `/reload` hands them over (`takeReloadHandoff`); other shutdowns stop them.
+- **Persistence & UI:** `<agent>-<uuid>` sessions (`unresumableReason` + `session-repair.ts` for killed calls; `slimMessages` keeps parent `details` slim). `agents-ui` owns no state (uses `muzzpi:agent-runs` / `:control`); **never bind `ctrl+x`** (pi's copy key; stop-all is `X` twice; `↓` enters dock only from empty editor).
+- **Acyclic spawn graph (`tool-contract.test.ts`):** only `delegate → finder`, depth ≤ 2. **Never pass `--no-tools`** (empties registry). Repeating child replies (`lib/repetition.ts`) retry twice then stop.
+- **Children load only `CHILD_EXTENSIONS`** (tools, system-prompt, guardrails, anthropic-sub, prompt-cache, agy-acp) via `--no-extensions -e`, plus `-e builtin:codemode` when tools include `codemode`. `PI_SUBAGENT_ALL_EXTENSIONS=1` restores all; `verify-patches.sh` pins `--no-extensions`.
 
 ### chad — read-only
 
@@ -459,145 +340,32 @@ output/exec flags. A guardrail, not a sandbox.
 
 ### edit / write — pi's tools, thinly wrapped
 
-`edit-write.ts` registers pi's own tools (`create*ToolDefinition` with injected
-`operations`) under pi's names; schema, prompt text and matching stay upstream's
-— **never reimplement matching**. The wrapper adds only: undo records (saved
-before the write; no record, no write), `permissions.json` checked on the path
-pi resolves and its realpath, `lib/mutex.ts` + `lib/file-lock.ts`, Claude's field names, and errors
-naming the first differing line, column and code point. `\uXXXX` sent as text
-is decoded only when that alone makes oldText match, refused in prose files
-without escapes; `[REDACTED]` is never written over a real value; a control
-character the file never had is refused. UTF-8 text only; no `replace_all`,
-delete or move (`trash <path>` / `git mv` in bash). **A file this session read or wrote that changed
-on disk since (`seen-files.ts`) is refused until read again**; undo/redo count as seeing it.
+`edit-write.ts` wraps pi's `create*ToolDefinition` via injected `operations` — **never reimplement matching**. Adds undo records (saved before write; 7-day TTL), realpath `permissions.json`, `lib/mutex.ts` + cross-process `lib/file-lock.ts` (`~/.pi/agent/locks`, 60 s stale / 10 s wait; edit/write only, bash/undo can still race), `[REDACTED]` write guard, control-char guard, and `seen-files.ts` drift refusal. **Keep `constrainedSampling: false`** until pi drops strict mode on Claude (pi #10074 garbles non-ASCII).
 
-**Both go out non-strict (`constrainedSampling: false`)**: pi's `strict: "prefer"`
-makes Anthropic garble Claude's non-ASCII (pi #10074). Never copy pi's value
-back; drop the override only once pi stops sending Claude strict.
-
-- **This Mac: deletes are rejected, the agent uses `trash`. Over ssh: deletes run.**
-  `lib/remote-command.ts` splits out server parts (ssh args and heredocs, `rsync --delete` to a
-  remote dest); local-only rules carry `where: "local"`; text it cannot place stays local; keep its
-  real-bash oracle test green. Undo of a creation: `lib/trash.ts`.
-- **Approvals are off by default (yolo).** `ask` rules (destructive SQL, Docker volumes, buckets,
-  disks), MCP DELETE and any extension that calls `requestApproval` go through `lib/approval.ts`,
-  which approves without a picker and logs `"auto"` to `~/.pi/agent/approvals.jsonl`. `"approvals":
-  { "enabled": true }` in `ext-config.json` (restart pi) brings back the picker (cursor on Deny;
-  Deny ends the turn with `terminate`, typed instructions deny but let the agent continue), plain
-  confirm in RPC, refused with no UI (sub-agents, `-p`). Reject beats ask beats allow.
-- **The `ask` tool and the approval prompt share `lib/choice-dialog.ts`.** `ask` is parent-only:
-  never add it to a sub-agent allowlist (`ask.test.ts` pins it). While a picker is open it emits
-  `herdr:blocked` on `pi.events`, which herdr's own extension turns into the pane's `blocked` state
-  and its "needs you" sound. Its `prepareArguments` must keep parsing stringified arrays: that is
-  what made pi-ask's `ask_user` unusable.
-- apply_patch is gone; if GPT models return, gate it by model id.
-- Undo/redo refuse when a later still-applied change touches the path, or the file drifted outside
-  the tool (`force: true` overrides and reports the loss). Ordering comes from position in
-  `activeIds`, **never `Date.now()`**. Redo takes the *oldest* undone step; legacy move records pair
-  by `movePartnerUri`.
-- **`lib/mutex.ts` orders writes inside one process; `lib/file-lock.ts` is the cross-process layer**
-  (one lock file per realpath in `~/.pi/agent/locks`, holding pid and time; stale when the pid is
-  dead or after 60 s; 10 s wait, then an error naming the holder, `PI_SUBAGENT_ID` for a child).
-  Only edit/write take it: bash and undo_edit can still race a sub-agent.
-- Undo records live 7 days after a session's last edit (`pruneOldChanges`); tests set `PI_FILE_CHANGES_DIR`.
+- **Local deletes rejected (`trash <path>`), SSH deletes allowed** (`lib/remote-command.ts` splits remote parts; keep its real-bash oracle green).
+- **Approvals off by default (yolo):** `lib/approval.ts` auto-approves `ask` rules / MCP DELETE and logs to `approvals.jsonl`. `"approvals": { "enabled": true }` in `ext-config.json` enables the picker (cursor on Deny; reject > ask > allow; refused with no UI).
+- **`ask` is parent-only** (`ask.test.ts`), shares `lib/choice-dialog.ts`, emits `herdr:blocked`, and parses stringified arrays in `prepareArguments`.
+- **Undo/redo** order by `activeIds` (**never `Date.now()`**) and refuse if the file drifted (`force: true` overrides).
 
 ### bash — nothing runs unbounded, nothing runs blind
 
-| | mechanism | bounds |
-|---|---|---|
-| L1 | **`timeout` required**, schema-bounded 1–3600s, the deadline from start in the foreground and as a job; over the cap `prepareArguments` runs it at the cap and the result says so (missing stays an error) | declared budget |
-| L2 | idle kill: no output **and** no CPU for 300s | a hung command |
-| L3 | `startChild` stall watchdog: no child output for 900s | sub-agent children |
+Bounds: **L1** `timeout` required (1–3600 s, capped in `prepareArguments`), **L2** 300 s idle kill (no output + no CPU; `proc-cpu.ts` only extends life, never kills; sleep guard `SLEEP_JUMP_MS` wins), **L3** 900 s `startChild` stall watchdog (above pi's 300 s HTTP idle + retry; `FORCE_RELEASE_MS` 10 s resolves even if grandchildren hold stdout; TUI children lead own process group). Overrides: `PI_BASH_{MAX_TIMEOUT,IDLE_KILL,YIELD}_SEC`, `PI_SPAWN_{STALL_SEC,RELEASE_MS}`, `PI_BASH_CPU_LIVENESS`.
 
-Overrides: `PI_BASH_MAX_TIMEOUT_SEC`, `PI_BASH_IDLE_KILL_SEC` (0 disables), `PI_BASH_YIELD_SEC` (0 never
-moves), `PI_SPAWN_STALL_SEC`, `PI_SPAWN_RELEASE_MS` (the 10 s grace, for tests), `PI_BASH_CPU_LIVENESS`.
-
-- **A command still running after 60s becomes a background job** (`lib/bash-jobs.ts`): the call returns
-  its output so far and a `bash-xxxx` id; the same process runs on, never re-run; `background: true` moves
-  it at once, Ctrl+B moves a waiting call, the first `wake_on` line early. Codemode calls (`/` in the call id) and git
-  commands (they hold the repo lock) always wait; a registry without a host never moves anything.
-- **News reaches the agent by itself, never by polling**: a session `wakeable()` says can be woken gets
-  one batched `bash-job` message (`triggerTurn`); a sub-agent or `-p` run gets a steer and is **held at
-  `agent_before_settle`** while its jobs run, with a `setStatus(JOB_STATUS_KEY)` heartbeat a minute that
-  feeds L3 and shows in the parent's dock. A child's codemode or git command silent past 900s still meets L3.
-- A sub-agent's foreground command beats `RUN_STATUS_KEY` once a minute (feeds L3); a child held for its
-  jobs (`JOB_STATUS_KEY`) is stopped with SIGTERM at once. Package scripts are judged by the nearest package.json.
-- Job output is no tool result: the host scrubs it before `sendMessage`. Jobs share the agents broadcast
-  (dock, prompt-cache keep-alive, and `broski:tasks` for the Broski app, which keeps a phone-hosted session open
-  while the list is not empty) and `agents` list/stop (no wait: results arrive by themselves); bash-running
-  children get `agents` too. A command never inherits the sub-agent role (`PI_SUBAGENT_TOOLS`, `PI_SUBAGENT_ID`,
-  `PI_BASH_READ_ONLY`; `commandEnv`): a tmux server or daemon it starts would hand it to every `pi` it runs later.
-  `/reload` hands live jobs over (`takeHandoff`); any other shutdown stops them and reports unwoken.
-- **Refused before running** (`lib/command-shape.ts`, top-level parse, fails open): a test, build, type
-  check or install piped into a consumer that holds output (`tail`, `head`, `grep`…) or redirected to a
-  file, a streaming consumer without `pipefail`, and a bare `sleep` of 30s+ outside a loop body. An exit 0
-  over a failure shape behind a pipe or `||` gets a note. Children inherit all of it from `bash.ts`.
-- `PYTHONUNBUFFERED=1` is in every command's environment: Python block-buffers into a pipe otherwise.
-
-- **CPU liveness can only keep a command alive, never kill it**; `proc-cpu.ts`
-  returns `undefined` on failure, degrading to output-only.
-- The idle timer runs from t=0 (pipes block-buffer), stamped on raw chunk arrival; the
-  machine-sleep guard (`SLEEP_JUMP_MS`, `watchdog.ts`) is checked first and wins.
-- Killing ≠ released: `FORCE_RELEASE_MS` (10s) resolves even when a grandchild holds stdout. A TUI parent's
-  child leads its own process group (`ownProcessGroup`), so a stop ends its MCP servers and sub-agents too; under
-  `pi -p` it shares the parent's, where Ctrl+C reaches it. 900s sits above pi's HTTP idle (300s) + retry.
-- A search's exit 1 with no output reads "no matches".
-- **bash keeps pi's codemode contract**: `structuredContent` on every exit code (a script's `grep`
-  miss is data, not a throw); timeout/idle/abort/signal stay errors. The `tool_result` scrub hook
-  must return `structuredContent` too — `content` alone makes pi drop it.
+- **Background jobs (`lib/bash-jobs.ts`):** commands past 60 s (or `background: true`, Ctrl+B, `wake_on`) become `bash-xxxx` jobs (codemode `/` and git always wait). Results arrive via `bash-job` steer (scrubbed by host, held at `agent_before_settle` for children/`-p`, shared with `agents` + `broski:tasks`, handed over on `/reload`). `commandEnv` strips `PI_SUBAGENT_*` and `PI_BASH_READ_ONLY`, sets `PYTHONUNBUFFERED=1`.
+- **Refused pre-run (`lib/command-shape.ts`):** tests/builds/typechecks/installs piped into `tail`/`head`/`grep` or redirected, streaming pipes without `pipefail`, bare `sleep 30+`.
+- **Codemode contract:** `structuredContent` on every exit code (timeout/idle/abort stay errors); `tool_result` scrub hook must return `structuredContent` too or pi drops it.
 
 ### git — the commit tool, the guard, the secret scan
 
-The git rules live in the `bash` and `commit` descriptions; **there is no git skill** (`install.sh`
-`RETIRED_SKILLS` removes the deployed one). `lib/git.ts` is the one home for how pi runs git.
-- **`commit` runs `git commit --only` on the files named**: another session's staged or unstaged work never
-  rides along. delegate has it, chad never. `git hunks` (`pi-setup/git/`, deployed to `<agent dir>/git`, which
-  bash puts on PATH) stages part of a file; `bun test lib/git.test.ts` runs its 40-case suite.
-- **`gitRefusal` parses the command** (never a glob: `*git add .*` refused `git add .gitignore`): whole-tree
-  staging (`.`, `-A`/`-u` without paths, `commit -a`) locally, force and delete pushes over ssh too.
-  `permissions.json` keeps only `git rm -f` and `git clean`; plain `git rm` runs (git refuses unsaved changes).
-- **The secret scan runs inside git**: `gitEnv()` adds `prepare-commit-msg` (`--no-verify` does not skip it)
-  and `pre-push` config hooks through `GIT_CONFIG_COUNT`, appended after the user's; git 2.54+ runs them beside
-  the repo's own. The hook is `tools/git-hook.mjs`, bundled standalone (`.mjs`: node runs it as a plain file): **it may import nothing from pi**.
-  Under older git and for `push --no-verify`, bash scans before running (an `add` in the same command is unseen).
-- **It blocks only certainties**: a value of the user's secrets (psst, `auth.json`, secret-named env) or an exact
-  provider format with a real body (GitHub's checksum). What the scrubber merely hides is a warning. A value the
-  file held at HEAD, `MERGE_HEAD`, `CHERRY_PICK_HEAD` or the remote is not new. `pi:allow-secret` /
-  `gitleaks:allow` clears a format, never a user's value. **The block message never tells the agent to stop and
-  wait**: it fixes the line and commits again. `PI_SECRET_SCAN_OFF=1` turns it off.
-- bash sets `GIT_EDITOR`/`GIT_SEQUENCE_EDITOR=true` and `GIT_TERMINAL_PROMPT=0`; the `Session-Id` trailer goes only
-  on a commit with its own message (on a bare `git commit` it became the whole message).
+No git skill (`RETIRED_SKILLS`); `lib/git.ts` owns git helpers.
+- **`commit` runs `git commit --only <files>`** (delegate has it, chad never); `git hunks` (`pi-setup/git/`) stages per-hunk. `gitRefusal` blocks whole-tree staging locally and force/delete pushes over ssh too.
+- **Secret scan runs inside git** via `GIT_CONFIG_COUNT` (`prepare-commit-msg` + `pre-push`, git 2.54+, `--no-verify` does not skip `prepare-commit-msg`). `tools/git-hook.mjs` is standalone — **may import nothing from pi**. Blocks only certainties (user secrets or checksummed formats); `pi:allow-secret` clears formats only; never tells the agent to stop and wait; `PI_SECRET_SCAN_OFF=1` disables. `Session-Id` trailer goes only on commits with an explicit message.
 
 ### screenshot / vision budget
 
-`resizedSize`/`countImageTokens` must match Anthropic's reference code (fuzzed
-in `vision.test.ts`). Tiers: standard 1568px/1568 tokens, high-res (Claude
-4.7+) 2576px/4784; `tierForModel` picks from `ctx.model`.
-
-- **`fitImageFile` is the only path from pixels to a vision model** (`screenshot`
-  and `read`). `sips` is a codec, never a resizer; `planView` decides geometry.
-- **Every output must pass pi's tool-image normalizer untouched** (`agent-session.js` →
-  `normalizeToolResultImages`): side ≤ 2000px and base64 < `inputLimits.images.resize.maxBytes` (4.5
-  MiB). Anything over is silently re-encoded by pi. `image-fit.test.ts` runs pi's real normalizer to
-  pin this.
-- Side cap = the model's resize profile (`PI_DEFAULT_MAX_SIDE` 2000px when none), bounded by the
-  API's many-image rule (`MANY_IMAGE_MAX_SIDE`, 3000px past 20 images). Raising it means
-  overriding `images.resize` in `models.json`; pi's normalizer reads the same profile.
-- **pi does not enforce `maxRequestBytes`**; one oversized request is a 413 on every later turn.
-  `lib/image-budget.ts` measures the context (`buildSessionProjection`) plus in-flight calls and
-  refuses before it. The first-party API takes 128 MB (proven on OAuth); pi's catalog still says
-  32 MiB, so `models.json` overrides it to `128000000` for each Claude model, and
-  `verify-patches.sh` fails an enabled `anthropic/` model without it. One call's share stays 8 MiB:
-  every model call re-uploads the whole request.
-- Media type comes from the bytes, never the extension (a mismatch is a 400).
-  sips ignores EXIF orientation, so `orient()` applies it.
-- **Chromium returns BLANK past 16384px** without erroring; `MAX_RENDERABLE_HEIGHT`
-  clips and reports it. Full-page captures scroll through once first, or lazy content is missing.
-- macOS: every tab is its own `NSWindow`; `CGWindowListCopyWindowInfo` option `0`, never `1`. A
-  window is captured where it is; only after a failure, or for a Stage Manager thumbnail, is its app
-  activated, **by pid**, and focus handed back only if it still has it. Run
-  `port-harness/screenshot-live.ts` after touching `lib/capture.ts` (needs Screen Recording).
-- `permissions.json` blocks the capture binary in bash but deliberately not `sips`.
+- **`fitImageFile` is the only pixel→vision path** (`screenshot`, `read`; `sips` is codec only, EXIF via `orient()`, media type from bytes). Every output must pass pi's normalizer untouched (≤ 2000 px, < 4.5 MiB base64; pinned by `image-fit.test.ts`; `vision.test.ts` matches Anthropic's token math).
+- **Request-size budget (`lib/image-budget.ts`):** pi does not enforce `maxRequestBytes` (413 poisons later turns). Claude first-party models override `maxRequestBytes` to `128000000` in `models.json` (`verify-patches.sh` checks enabled `anthropic/` models); per-call share stays 8 MiB.
+- **Capture gotchas:** Chromium blanks past `16384` px (`MAX_RENDERABLE_HEIGHT` clips); macOS `CGWindowListCopyWindowInfo` option `0` (never `1`), activate by pid only on failure; `permissions.json` blocks `screencapture` in bash (not `sips`); test with `port-harness/screenshot-live.ts`.
 
 ## TUI width — the invariant
 
@@ -619,50 +387,11 @@ covers that `__clusterAdvance` counts 2 goes in `__twoCellPictographs` (`width-f
 If it returns: `apply-pi-tui-width-patch.mjs --check` first, then
 `pi-setup/render-repro/`, then hunt for a control char in a single-line string.
 
-## Sub-agent models
+## Sub-agent models, local models, and skills
 
-**`pi-setup/agent-models.json` is the only place a sub-agent model is named.**
-`models` maps a short name to a `provider/model` id; `agents` gives each
-spawning tool a default `model` + `thinking`. Changing a default is a one-line
-edit there, deployed by `install.sh`, read at session start.
-
-- Every spawning tool takes optional `model` (enum of the names) and `thinking` (pi's 7 levels;
-  "med" etc. accepted), resolved by `lib/agent-models.ts`; the parent learns the names from the
-  `{agent_models}` prompt section.
-- **The enum is enforced during decoding on xAI**: a parent cannot emit a name outside the
-  list and picks the nearest one. The prompt line forbidding substitution stops that; keep it.
-- **pi runs an unknown `--model` anyway**, so the resolver checks `modelRegistry.find` +
-  `hasConfiguredAuth` first (an expired token still comes back as the child's error). A failing
-  **default** drops `--model` (pi's default runs, so a missing `DEEPSEEK_API_KEY` degrades); a
-  failing **explicit** model is refused.
-- **pi's `--model` resolver can fall back to another provider's look-alike**, so `pi-spawn.ts`
-  SIGKILLs a child whose first assistant message names another provider/model than requested, or,
-  with none requested, one not in `agent-models.json` (`modelViolation`). Keep every Claude id
-  `anthropic/`. Ids must be provider-qualified; a `continueId` resume keeps the child's model, listed or not.
-- **`"$main"` is the main session's model at launch.** `followMain` agents default to it only while
-  `/agents models main` is set (a pref read per launch, default `list`): **never put it in the prompt or a schema**.
-
-## Local models
-
-Ours is `/local` + provider `ollama` (models.json, no login; the Ollama app, opened on demand);
-pi's `/llama` uses provider `llama.cpp`. **Ollama's OpenAI endpoint ignores `num_ctx`**: the
-context is the server's (`ollama ps`), so a model's `contextWindow` must not exceed it. Inkling 2
-Mini needs Ollama >= 0.40.17. For those two providers only,
-`local-model.ts` **replaces** the system prompt with a short tool crib and skips the rules
-section. **Do not widen those two provider gates.** Local models loop for minutes on
-self-directed work — always time them out. Gotchas: it's `ctx.hasUI`, not `ctx.canPrompt`
-(falsy in a real TUI); `toLocaleString()` follows the en-IN locale — always pass `"en-US"`.
-
-## Skills
-
-`~/.config/agents/skills/` (source: `pi-setup/config-skills/`) plus
-`~/.agents/skills/` (not from this repo). A skill's `description` is sent on
-every request — keep it to what decides loading. **The `skill` tool serves
-exactly pi's resolved skills** (`systemPromptOptions.skills`) with no discovery
-of its own, so a package's `skills: []` hides its skills from both.
-
-Ports with author prefixes (**`c-`**, **`mat-`**, **`dm-`**) had Claude-Code/Cursor
-machinery mapped to pi tools or cut; every subagent they spawn is read-only.
+- **`pi-setup/agent-models.json`** is the single home for sub-agent models (`lib/agent-models.ts`). Keep the prompt line forbidding substitution (xAI enforces enum decoding). Missing default creds fall back to pi's default; explicit unknown/unauthed models refuse. `pi-spawn.ts` SIGKILLs a child answering on the wrong provider/model (`modelViolation`; `continueId` resumes keep their saved model). **`"$main"`** follows main only when `/agents models main` is set — never put it in a prompt or schema.
+- **Local models (`/local` → `ollama`, `/llama` → `llama.cpp`):** Ollama's OpenAI endpoint ignores `num_ctx` (`contextWindow` must not exceed `ollama ps`); Inkling 2 Mini needs Ollama ≥ 0.40.17; always time out local runs; use `ctx.hasUI` (not `canPrompt`) and `toLocaleString("en-US")`.
+- **Skills:** `~/.config/agents/skills/` (source `pi-setup/config-skills/`) + `~/.agents/skills/`. Keep descriptions tight (sent every request). The `skill` tool reads `systemPromptOptions.skills` only. Ports with `c-`, `mat-`, `dm-` prefixes spawn read-only subagents only.
 
 ## Update workflow
 
