@@ -231,19 +231,24 @@ export function applyAcpUsage(
 	contextUsed: number | undefined,
 ): void {
 	if (!usage && (!contextUsed || contextUsed <= 0)) return;
-	const input = usage?.inputTokens ?? 0;
-	const cacheRead = usage?.cachedReadTokens ?? 0;
-	const cacheWrite = usage?.cachedWriteTokens ?? 0;
+	const rawInput = usage?.inputTokens ?? 0;
+	const rawCacheRead = usage?.cachedReadTokens ?? 0;
+	const rawCacheWrite = usage?.cachedWriteTokens ?? 0;
 	const thought = usage?.thoughtTokens;
 	const rawOut = usage?.outputTokens ?? 0;
 	// AGY's outputTokens already includes thoughtTokens; guard against legacy splits.
 	const outTokens = thought !== undefined ? Math.max(rawOut, thought) : rawOut;
-	// Pi's calculateContextTokens reads totalTokens first; use single-step occupancy
-	// from usage_update.used so multi-step turns do not false-trigger compaction.
-	const totalTokens =
+	// ACP prompt usage sums every step of the turn, while Pi reads totalTokens for
+	// context size and input + cacheRead for overflow. Occupancy comes from the last
+	// usage_update and caps the prompt-side fields so multi-step turns never look
+	// like an overflow or a threshold compaction.
+	const occupancy =
 		contextUsed && contextUsed > 0
 			? contextUsed
-			: (usage?.totalTokens ?? input + outTokens + cacheRead + cacheWrite);
+			: (usage?.totalTokens ?? rawInput + outTokens + rawCacheRead + rawCacheWrite);
+	const cacheRead = Math.min(rawCacheRead, occupancy);
+	const input = Math.min(rawInput, Math.max(0, occupancy - cacheRead));
+	const cacheWrite = Math.min(rawCacheWrite, Math.max(0, occupancy - cacheRead - input));
 
 	output.usage = {
 		input,
@@ -251,7 +256,7 @@ export function applyAcpUsage(
 		cacheRead,
 		cacheWrite,
 		...(thought !== undefined ? { reasoning: thought } : {}),
-		totalTokens,
+		totalTokens: occupancy,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};
 }
@@ -301,13 +306,14 @@ function detectPromptFailure(result: AcpPromptResult, responseText: string): str
 	return undefined;
 }
 
-function formatAgyNativeToolNote(toolObj: {
+export function formatAgyNativeToolNote(toolObj: {
 	name?: string;
 	title?: string;
 	status?: string;
 }): string | undefined {
 	const label = toolObj.title || toolObj.name;
 	if (!label) return undefined;
+	if (/update_steps/i.test(`${toolObj.name ?? ""} ${toolObj.title ?? ""}`)) return undefined;
 	if (toolObj.status === "completed") return `\n▸ agy: ${label} ✓\n`;
 	if (toolObj.status === "failed") return `\n▸ agy: ${label} ✗\n`;
 	return undefined;

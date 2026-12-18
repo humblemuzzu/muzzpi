@@ -3,15 +3,22 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Message, Tool, ToolResultMessage } from "@earendil-works/pi-ai";
+import { ANSWER_PLACEMENT_RULE, REPLY_FORMAT_RULE } from "./harness-rules";
 import type { AcpPromptBlock } from "./protocol";
 
 const MAX_HANDOFF_CHARS = 120_000;
 const MAX_MESSAGE_CHARS = 6_000;
 const MAX_TOOL_RESULT_CHARS = 24_000;
 
+export interface AgyLoadedRules {
+	replyFormat: boolean;
+	answerPlacement: boolean;
+}
+
 // Memoized once per process so the prompt prefix stays byte-stable across turns.
 let cachedAgyHeadings: Set<string> | undefined;
 let cachedAgySkills: Set<string> | undefined;
+let cachedAgyRules: AgyLoadedRules | undefined;
 
 function getAgyGlobalHeadings(): Set<string> {
 	if (cachedAgyHeadings) return cachedAgyHeadings;
@@ -43,6 +50,16 @@ function getAgyLoadedSkills(): Set<string> {
 	}
 	cachedAgySkills = names;
 	return names;
+}
+
+export function getAgyLoadedRules(): AgyLoadedRules {
+	if (cachedAgyRules) return cachedAgyRules;
+	const rulesDir = join(homedir(), ".gemini", "config", "rules");
+	cachedAgyRules = {
+		replyFormat: existsSync(join(rulesDir, "response-format.md")),
+		answerPlacement: existsSync(join(rulesDir, "where-answers-go.md")),
+	};
+	return cachedAgyRules;
 }
 
 export function stripDuplicatePreambleSections(
@@ -103,7 +120,6 @@ export function extractDeduplicatedPiPrompt(
 	const parts: string[] = [];
 	for (const [key, raw] of Object.entries(first.sections)) {
 		if (typeof raw !== "string" || !raw.trim()) continue;
-		if (key === "docs") continue;
 		if (key === "project_context") {
 			if (hasAgentsMd && !hasClaudeMd) {
 				parts.push(
@@ -128,6 +144,14 @@ export function extractDeduplicatedPiPrompt(
 	}
 	return parts.length > 0 ? parts.join("\n\n") : fallbackPrompt;
 }
+
+export const AGY_BRAIN_OVERRIDES = `# Pi harness overrides for AGY
+
+These Pi harness rules override AGY's built-in prompt, its GEMINI.md, its config rules and its skills wherever they conflict.
+
+- Never call AGY's built-in tools (read_file, write_file, edit_file, run_command, grep_search, find_by_name, list_dir, search_web, ask_question, invoke_subagent, manage_subagents, manage_task, update_steps, schedule, run_workflow, swarm_*) for file, shell, search, web or planning work: Pi's bridged tools on MCP server "pi" do that work. The only exception is reading an image AGY offloaded to its own step media after a Pi tool returned it.
+- For temporary scripts and test files use the project's \`.scratch/\` directory (create it if needed). Never write files into AGY's brain or artifact directory (\`~/.gemini/antigravity-cli/brain\`), including its scratch and \`.system_generated\` folders.
+- Replies follow the rule "How your replies look"; reports, plans and research stay in the chat (rule "Where your answers go").`;
 
 // Two exact strings in Pi's prompt trigger Google's policy_guardian fake-429 when sent
 // inside system instructions. Rewording the first and dropping the Pi-docs index line
@@ -166,6 +190,7 @@ const AGY_TO_PI_TOOL_PAIRS: ReadonlyArray<readonly [agyTool: string, piTool: str
 export function buildOptionBSystemAppend(
 	piSystemPrompt: string | undefined,
 	tools: readonly Tool[],
+	agyRules: AgyLoadedRules = getAgyLoadedRules(),
 ): string {
 	const toolNames = tools.map((t) => t.name).sort();
 	const toolSet = new Set(toolNames);
@@ -199,9 +224,13 @@ export function buildOptionBSystemAppend(
 		);
 	}
 
+	const sections = [routing.join("\n\n")];
 	const scrubbed = piSystemPrompt ? scrubPolicyTriggers(piSystemPrompt) : "";
-	if (!scrubbed) return routing.join("\n\n");
-	return `${routing.join("\n\n")}\n\n${scrubbed}`;
+	if (scrubbed) sections.push(scrubbed);
+	if (!agyRules.replyFormat) sections.push(REPLY_FORMAT_RULE);
+	if (!agyRules.answerPlacement) sections.push(ANSWER_PLACEMENT_RULE);
+	sections.push(AGY_BRAIN_OVERRIDES);
+	return sections.join("\n\n");
 }
 
 export function neutralizeSlashCommand(text: string): string {

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { PassThrough } from "node:stream";
 import { normalizeContext, type AssistantMessage, type Model, type Tool } from "@earendil-works/pi-ai";
 import { MCP_BRIDGE_NAME, POLL_TOOL_NAME, PiMcpBridge } from "./mcp-bridge";
@@ -18,7 +19,9 @@ import {
 	toProviderModels,
 } from "./models";
 import { AGY_AUTO_COMPACT_OVERRIDE, AcpClient, buildAgyChildEnv } from "./process";
+import { ANSWER_PLACEMENT_RULE, REPLY_FORMAT_RULE } from "./harness-rules";
 import {
+	AGY_BRAIN_OVERRIDES,
 	buildEphemeralSystemAppend,
 	buildOptionBSystemAppend,
 	buildPriorContextHandoff,
@@ -31,7 +34,7 @@ import {
 import { flattenConfigChoices, redactSecrets } from "./protocol";
 import { formatQuotaHudLabel, formatQuotaReport, parseAgyUsageJson } from "./quota";
 import { AcpRpc, AcpRpcError } from "./rpc";
-import { AgyAcpManager, applyAcpUsage, isInternalPiMcpCall } from "./session";
+import { AgyAcpManager, applyAcpUsage, formatAgyNativeToolNote, isInternalPiMcpCall } from "./session";
 
 const TEST_MODEL: Model<any> = {
 	id: "gemini-4-neon",
@@ -159,7 +162,10 @@ describe("prompt & policy_guardian scrubbing", () => {
 			{ name: "ask", description: "Ask user", parameters: { type: "object", properties: {} } as any },
 			{ name: "chad", description: "Read-only worker", parameters: { type: "object", properties: {} } as any },
 		];
-		const append = buildOptionBSystemAppend("Custom house rule.", toolsWithAsk);
+		const append = buildOptionBSystemAppend("Custom house rule.", toolsWithAsk, {
+			replyFormat: false,
+			answerPlacement: false,
+		});
 		expect(append).toContain("ask, chad, codemode, read");
 		expect(append).toContain("read_file -> pi/read");
 		expect(append).toContain("ask_question -> pi/ask");
@@ -167,6 +173,18 @@ describe("prompt & policy_guardian scrubbing", () => {
 		expect(append).toContain("pi_poll_tool");
 		expect(append).toContain("batch them into one call to Pi's codemode tool");
 		expect(append).toContain("Custom house rule.");
+		expect(append).toContain(REPLY_FORMAT_RULE);
+		expect(append).toContain(ANSWER_PLACEMENT_RULE);
+		expect(append).toContain(AGY_BRAIN_OVERRIDES);
+		expect(append).toContain("Never call AGY's built-in tools");
+
+		const deduped = buildOptionBSystemAppend("Custom house rule.", toolsWithAsk, {
+			replyFormat: true,
+			answerPlacement: true,
+		});
+		expect(deduped).not.toContain(REPLY_FORMAT_RULE);
+		expect(deduped).not.toContain(ANSWER_PLACEMENT_RULE);
+		expect(deduped).toContain(AGY_BRAIN_OVERRIDES);
 
 		const ephemeral = buildEphemeralSystemAppend("Summarize this.");
 		expect(ephemeral).toContain("Do not call any tools");
@@ -672,6 +690,36 @@ rl.on("line", async (line) => {
 		expect(msg.usage.reasoning).toBe(300);
 	});
 
+	test("applyAcpUsage caps cumulative turn usage at the last-step occupancy", () => {
+		const msg: AssistantMessage = {
+			role: "assistant",
+			content: [],
+			api: AGY_API_ID,
+			provider: AGY_PROVIDER_ID,
+			model: "gemini-4-neon",
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			stopReason: "stop",
+			timestamp: 0,
+		};
+		applyAcpUsage(
+			msg,
+			{ inputTokens: 349570, outputTokens: 79806, cachedReadTokens: 11888735, thoughtTokens: 32585 },
+			315498,
+		);
+		expect(msg.usage.totalTokens).toBe(315498);
+		expect(msg.usage.cacheRead).toBe(315498);
+		expect(msg.usage.input).toBe(0);
+		expect(msg.usage.input + msg.usage.cacheRead).toBeLessThanOrEqual(315498);
+		expect(msg.usage.input + msg.usage.cacheRead).toBeLessThanOrEqual(GEMINI_CONTEXT_WINDOW);
+		expect(msg.usage.output).toBe(79806);
+		expect(msg.usage.reasoning).toBe(32585);
+	});
+
+	test("formatAgyNativeToolNote hides AGY internal update_steps notes", () => {
+		expect(formatAgyNativeToolNote({ name: "update_steps", title: "Run update_steps", status: "completed" })).toBeUndefined();
+		expect(formatAgyNativeToolNote({ name: "read_file", title: "Read file", status: "completed" })).toContain("agy: Read file");
+	});
+
 	test("AcpRpc decodes multi-byte UTF-8 split across chunk boundaries", async () => {
 		const fromAgent = new PassThrough();
 		const toAgent = new PassThrough();
@@ -724,7 +772,17 @@ rl.on("line", async (line) => {
 		await bridge.stop();
 	});
 
-	test("extractDeduplicatedPiPrompt strips duplicate rules, AGENTS.md, docs, and skills while keeping Pi-only sections", () => {
+	test("embedded harness rules stay in sync with the agy rule files", () => {
+		const body = (path: string) =>
+			readFileSync(path, "utf8")
+				.replace(/^---\n[\s\S]*?\n---\n+/, "")
+				.trim();
+		const root = fileURLToPath(new URL("../../../agy/rules", import.meta.url));
+		expect(REPLY_FORMAT_RULE.trim()).toBe(body(join(root, "response-format.md")));
+		expect(ANSWER_PLACEMENT_RULE.trim()).toBe(body(join(root, "where-answers-go.md")));
+	});
+
+	test("extractDeduplicatedPiPrompt strips duplicate rules, AGENTS.md, and skills while keeping Pi-only sections", () => {
 		const preamble = [
 			"# Coding agent\nSession info",
 			"# How to act\nDuplicate global rule",
@@ -742,7 +800,8 @@ rl.on("line", async (line) => {
 		expect(stripped).not.toContain("Duplicate global rule");
 		expect(stripped).not.toContain("Duplicate comm rule");
 
-		const skills = "<available_skills>\n<skill><name>boat</name><description>dup</description></skill>\n<skill><name>mac-apps</name><description>unique</description></skill>\n</available_skills>";
+		const skills =
+			"<available_skills>\n<skill><name>boat</name><description>dup</description></skill>\n<skill><name>mac-apps</name><description>unique</description></skill>\n</available_skills>";
 		const filteredSkills = filterDuplicateSkills(skills, new Set(["boat"]));
 		expect(filteredSkills).not.toContain("<name>boat</name>");
 		expect(filteredSkills).toContain("<name>mac-apps</name>");
@@ -765,10 +824,10 @@ rl.on("line", async (line) => {
 		})!;
 		expect(deduped).toContain("Pi rules.amp.md");
 		expect(deduped).toContain("Secrets list");
+		expect(deduped).toContain("Pi CLI docs");
 		expect(deduped).toContain("mac-apps");
 		expect(deduped).toContain("already loaded by AGY");
 		expect(deduped).not.toContain("Huge 57KB file");
-		expect(deduped).not.toContain("Pi CLI docs");
 		expect(deduped).not.toContain("Duplicate global rule");
 	});
 

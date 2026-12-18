@@ -1,6 +1,6 @@
 # agy-acp — Safe-mode Google Antigravity ACP provider for Pi
 
-Brings Google Antigravity models (`antigravity/gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, and Orchestrator variants) into Pi through the official, unmodified `agy acp` binary using Option B safe mode: Pi's tools are exposed over a per-session loopback HTTP MCP server, and Pi's deduplicated instructions are appended through Google's official `_meta.antigravity.systemPrompt.append` hook.
+Brings Google Antigravity models (`antigravity/gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, and Orchestrator variants) into Pi through the official, unmodified `agy acp` binary using Option B safe mode: Pi's tools are exposed over a per-session loopback HTTP MCP server, and Pi's harness instructions are appended through Google's official `_meta.antigravity.systemPrompt.append` hook.
 
 Initial implementation and performance pass: commit `d2399cc` (tested against `agy` CLI `1.6.0` and `@earendil-works/pi-coding-agent` `1.10.0`).
 
@@ -15,7 +15,7 @@ Pi agent loop
 extensions/agy-acp/session.ts (AgyAcpManager)
   ├── stdio JSON-RPC 2.0 ──▶ unmodified `agy acp --disable-telemetry`
   │                            ├── Google auth & session storage owned by `agy`
-  │                            ├── `_meta.antigravity.systemPrompt.append` (deduplicated Pi prompt)
+  │                            ├── `_meta.antigravity.systemPrompt.append` (Pi harness prompt + rules)
   │                            └── MCP client ──▶ http://127.0.0.1:<ephemeral>/mcp/<routeId>
   │                                                 (per-session Bearer token, PiMcpBridge)
   └── Pi executes tools natively (file locks, undo, guardrails, psst, searchd, subagents)
@@ -31,12 +31,13 @@ When Neon invokes a bridged Pi tool on MCP server `"pi"`, `PiMcpBridge` parks th
 | `rpc.ts` | Stdio newline-delimited JSON-RPC 2.0 transport (`StringDecoder` UTF-8, O(n) cursor framing, 32 MiB frame guard) |
 | `process.ts` | `AcpClient` spawning unmodified `agy acp --disable-telemetry`, child env flags, process-group reaper, shared `runAgyCommand` |
 | `models.ts` | `SEED_MODELS`, 75% compaction constants (`786,432`), `agy models` parser, exact thinking-level maps |
-| `prompt.ts` | `policy_guardian` fake-429 scrubbing, `extractDeduplicatedPiPrompt`, Option B tool map, ephemeral no-tool prompt, steer & detached-result formatting, prefix hashing |
+| `prompt.ts` | `policy_guardian` fake-429 scrubbing, AGY-duplicate prompt trimming (`extractDeduplicatedPiPrompt`), Option B tool map, AGY brain overrides, conditional harness rules, ephemeral no-tool prompt, steer & detached-result formatting, prefix hashing |
+| `harness-rules.ts` | Pi harness reply-format and answer-placement rules used only when `~/.gemini/config/rules/*` is not installed (mirrors `agy/rules/response-format.md` and `agy/rules/where-answers-go.md`) |
 | `mcp-bridge.ts` | Loopback `127.0.0.1` Streamable HTTP MCP server, per-session routes & Bearer auth, always-open vs lazy tool split, deferred SSE keepalives, 120s escalation + `pi_poll_tool` |
 | `quota.ts` | `AgyQuotaTracker` running official `agy usage --json` (5m TTL cache, 3m post-turn cooldown) + HUD label formatting |
 | `session.ts` | `AgyAcpManager` park-and-yield loop, 8 ms parallel tool coalescing, background pre-warm, `session/resume`, mid-turn steers, ephemeral call isolation, quota refusal normalization |
 | `index.ts` | Registers `antigravity` provider, `/agy` command, editor HUD quota label, branch-scoped binding persistence, `agent_end` / `session_tree` / `session_compact` / `session_shutdown` hooks |
-| `agy-acp.test.ts` | 22 unit + fake-ACP subprocess E2E tests (139 assertions) |
+| `agy-acp.test.ts` | 25 unit + fake-ACP subprocess E2E tests (157 assertions) |
 
 ---
 
@@ -70,7 +71,7 @@ Verified directly against `agy 1.6.0`:
 - **Thinking-level cycling:** `buildThinkingLevelMap` sets unsupported levels (`off`, `minimal`, `max`) to `null` so Pi's `Shift+Tab` cycles only through real supported levels with no duplicates. Switching thinking mid-session works on the warm session; Google's backend hashes thinking config into its KV cache key, so a thinking switch pays one cache-rebuild turn before resuming ~95% cache hits.
 - **Usage telemetry semantics:**
   - `session/update` (`usage_update.used`) reports **single-step context occupancy** — mapped to Pi's `output.usage.totalTokens` so Pi's context bar and compaction check stay accurate across multi-step tool turns.
-  - `session/prompt` `result.usage.inputTokens` is already **uncached** input tokens (cumulative across steps of the turn), `cachedReadTokens` is cached input, and `outputTokens` includes `thoughtTokens`.
+  - `session/prompt` `result.usage` sums every step of the turn: `inputTokens` is uncached input, `cachedReadTokens` is cached input, and `outputTokens` includes `thoughtTokens`. Pi's overflow check reads `input + cacheRead` directly against the context window, so `input`, `cacheRead` and `cacheWrite` are capped at the last-step occupancy; otherwise a long multi-step turn (e.g. 12.2M cumulative against a 1M window at 315k real occupancy) false-triggers overflow compaction.
   - Pi-side per-token cost stays `0` because Antigravity uses subscription quota and `extensions/stats/` already reads AGY's SQLite database directly (avoiding double counting).
 
 ---
@@ -87,24 +88,22 @@ Both sides are pinned to that exact ceiling:
 
 ---
 
-## Prompt Deduplication, Scrubbing & Tool Split
+## Prompt, Rules, Scrubbing & Tool Split
 
 ### `policy_guardian` fake-429 scrubbing
 
 Two exact strings in Pi's prompt trigger upstream `policy_guardian` fake-429 rejections when placed in system instructions:
 
 - `"running inside pi, a coding agent harness"` → reworded to `"running inside the pi coding agent harness"`
-- `"- When asked about: extensions (docs/"` → dropped (the `docs` section is also omitted on `agy-acp`)
+- `"- When asked about: extensions (docs/"` → dropped (that line only; the rest of the Pi `docs` section stays)
 
-### Prompt deduplication (`extractDeduplicatedPiPrompt`)
+### Harness prompt, reply rules and AGY brain overrides
 
-Because `agy acp` already loads `~/.gemini/GEMINI.md`, `~/.gemini/config/rules/*`, `~/.gemini/skills/*`, and workspace `AGENTS.md`, sending Pi's full rendered system prompt duplicated ~19.4k tokens. `extractDeduplicatedPiPrompt` inspects Pi's structured `system.sections` (memoizing AGY's headings/skills once per process so the prompt prefix stays byte-stable for KV caching):
+`extractDeduplicatedPiPrompt` trims Pi's prompt only where `agy acp` already loads the same rules itself: H1 preamble sections whose heading exists in `~/.gemini/GEMINI.md`, workspace `AGENTS.md` (replaced by a one-line pointer), and skill entries already listed from AGY's skill directories. `docs`, `rules.amp.md`, `tool_guidelines`, `psst`, `codemode`, `mcp_servers` and Pi's `# Tool use` section are always sent. AGY's system prompt really does include `GEMINI.md` and `~/.gemini/config/rules/*` as `<user_rules>` (confirmed in the ACP conversation database), so nothing is duplicated.
 
-- Strips H1 sections from `preamble` whose heading already exists in `~/.gemini/GEMINI.md` (always keeping `# Coding agent`, `# Tool use` / sub-agent models, and `# AGENTS.md` / `pi Notes`).
-- Drops `project_context` when `AGENTS.md` exists (and `CLAUDE.md` does not), replacing it with a one-line pointer to read `AGENTS.md` via `pi/read` if truncated.
-- Drops `docs` (Pi CLI internal docs index).
-- Filters overlapping skill entries already present in AGY's skill directories while keeping all Pi-only skills intact.
-- Keeps 100% of `rules.amp.md`, `tool_guidelines`, `psst`, `codemode`, `mcp_servers`, and the 1-to-1 Pi-over-AGY tool map.
+`buildOptionBSystemAppend` appends the Pi harness reply-format and answer-placement rules only when their `~/.gemini/config/rules/*.md` files are absent (AGY loads them when installed; the texts stay in sync with `agy/rules/*.md` by test), then an override block that makes the Pi harness own the flow: Pi's bridged tools (never AGY's file, shell, search, web, question, subagent, planner or swarm tools, except reading an image AGY offloads from a Pi tool result), temporary scripts in the project's `.scratch/` directory rather than AGY's brain directory (`~/.gemini/antigravity-cli/brain`), and reports, plans and research in the chat. AGY's internal `update_steps` planner activity is not surfaced in the reply stream.
+
+AGY still loads its own built-in system prompt and tools (safe mode); the appended harness prompt and override block decide the flow and win where they conflict.
 
 ### Always-open vs lazy Pi tools (`mcp-bridge.ts`)
 
@@ -121,13 +120,11 @@ Omitting `_meta.antigravity.eagerMcpServers: ["pi"]` lets AGY honor per-tool `_m
 
 | Metric | Initial build | Optimized (`d2399cc`) | Delta |
 |---|---:|---:|---:|
-| Turn-1 total prompt tokens | 71,145 | 44,981 | -26,164 (-36.8%) |
-| Pi appended prompt size | ~27.3k | ~7.8k | -19.4k (-71%) |
 | Always-open Pi tools | 37 | 22 (+ poll) | -5,233 tok via lazy 15 |
 | Bare `agy acp` baseline (large repo / no `AGENTS.md`) | — | 25,101 / 18,312 | Unmodified AGY base |
 | Turn-2 KV cache hit (same thinking) | ~93% | 94.6%–96.3% | ~2.7k–4.9k uncached / turn |
 
-In a typical repo with a small `AGENTS.md`, Turn-1 lands around **38k–40k tokens** (~5% of the 786k ceiling).
+The `d2399cc` dedup measured Turn-1 at 71,145 → 44,981 tokens (appended prompt ~27.3k → ~7.8k). This build uses the same dedup and keeps the Pi `docs` section (about +330 tokens).
 
 ### Latency breakdown
 
