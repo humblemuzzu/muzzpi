@@ -1,0 +1,267 @@
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { completeWords, findWord, splitArgs, unknownWord, type Word } from "../tools/lib/command-args";
+import { SUB_AGENT_TOOLS_ENV } from "../tools/lib/sub-agent-prompt";
+import {
+	AGY_API_ID,
+	AGY_PROVIDER_ID,
+	SEED_MODELS,
+	fetchAgyModels,
+	toProviderModels,
+} from "./models";
+import { AgyQuotaTracker, formatQuotaHudLabel, formatQuotaReport } from "./quota";
+import { AgyAcpManager, type PersistedAgyBinding } from "./session";
+
+const LABEL_KEY = "agy-quota";
+const LABEL_PRIORITY = 42;
+const BINDING_ENTRY_TYPE = "agy-acp-binding";
+const PREWARM_DELAY_MS = 150;
+
+const WORDS: Word[] = [
+	{ name: "status", description: "show live AGY ACP session, model, and quota" },
+	{ name: "quota", description: "refresh 5-hour and weekly AGY quota now" },
+	{ name: "models", description: "refresh AGY model list from `agy models`" },
+	{ name: "reset", description: "drop the current AGY ACP session binding" },
+];
+
+function isAgyModel(ctx: ExtensionContext | undefined): boolean {
+	return ctx?.model?.provider === AGY_PROVIDER_ID;
+}
+
+export default function agyAcpExtension(pi: ExtensionAPI) {
+	const isSubagent = Boolean(process.env[SUB_AGENT_TOOLS_ENV]?.trim());
+	let ctxRef: ExtensionContext | undefined;
+	let alive = true;
+	let lastLabelText: string | null = null;
+	let lastInUse: boolean | null = null;
+	let prewarmTimer: ReturnType<typeof setTimeout> | undefined;
+
+	const quota = new AgyQuotaTracker();
+	const manager = new AgyAcpManager({
+		onTurnComplete: () => {
+			if (!isSubagent && alive && quota.shouldRefreshAfterTurn()) {
+				void refreshQuotaHud(true);
+			}
+		},
+		onBindingSaved: (record) => {
+			try {
+				pi.appendEntry(BINDING_ENTRY_TYPE, record);
+			} catch {}
+		},
+	});
+
+	const restoreBranchBinding = (ctx: ExtensionContext): void => {
+		const sessionId = ctx.sessionManager.getSessionId();
+		const entries = ctx.sessionManager.getBranch();
+		for (let i = entries.length - 1; i >= 0; i--) {
+			const entry = entries[i] as { type?: string; customType?: string; data?: unknown };
+			if (entry.type !== "custom" || entry.customType !== BINDING_ENTRY_TYPE) continue;
+			const data = entry.data as Partial<PersistedAgyBinding> | undefined;
+			if (
+				data &&
+				data.piSessionId === sessionId &&
+				typeof data.acpSessionId === "string" &&
+				typeof data.cwd === "string" &&
+				typeof data.syncedCount === "number" &&
+				typeof data.prefixHash === "string" &&
+				typeof data.systemHash === "string" &&
+				typeof data.toolsSignature === "string"
+			) {
+				manager.restoreBinding(data as PersistedAgyBinding);
+			}
+			break;
+		}
+	};
+
+	const paintHud = (force = false): void => {
+		if (isSubagent || !alive || !ctxRef?.hasUI) return;
+		const inUse = isAgyModel(ctxRef);
+		if (!inUse && lastInUse === false && !force) return;
+		if (!inUse) {
+			if (lastLabelText !== null || lastInUse !== false) {
+				lastLabelText = null;
+				lastInUse = false;
+				try {
+					pi.events.emit("editor:remove-label", { key: LABEL_KEY });
+				} catch {
+					alive = false;
+				}
+			}
+			return;
+		}
+		lastInUse = true;
+		const snap = quota.snapshot;
+		if (!snap) return;
+		const formatted = formatQuotaHudLabel(snap);
+		if (!formatted) return;
+		if (!force && formatted.text === lastLabelText) return;
+		lastLabelText = formatted.text;
+
+		let styled = formatted.text;
+		if (formatted.alert) {
+			try {
+				styled = ctxRef.ui.theme.fg(formatted.alert, formatted.text);
+			} catch {}
+		}
+		try {
+			pi.events.emit("editor:set-label", {
+				key: LABEL_KEY,
+				text: styled,
+				position: "bottom",
+				align: "left",
+				priority: LABEL_PRIORITY,
+			});
+		} catch {
+			alive = false;
+		}
+	};
+
+	const refreshQuotaHud = async (force: boolean): Promise<void> => {
+		if (isSubagent || !alive || !ctxRef?.hasUI || !isAgyModel(ctxRef)) return;
+		await quota.fetch({ force });
+		paintHud(true);
+	};
+
+	const registerModels = (models = toProviderModels(SEED_MODELS)): void => {
+		pi.registerProvider(AGY_PROVIDER_ID, {
+			name: "Antigravity (agy acp)",
+			baseUrl: "acp://agy",
+			apiKey: "agy-local-signin",
+			api: AGY_API_ID,
+			models,
+			streamSimple: (model, context, options) => manager.streamSimple(model, context, options),
+		});
+	};
+
+	registerModels();
+
+	const scheduleWarmAndQuota = (ctx: ExtensionContext, delayMs: number): void => {
+		if (isSubagent || !alive || !ctx.hasUI || !isAgyModel(ctx)) return;
+		if (prewarmTimer) clearTimeout(prewarmTimer);
+		prewarmTimer = setTimeout(() => {
+			prewarmTimer = undefined;
+			if (!alive || !ctxRef || !isAgyModel(ctxRef)) return;
+			void manager.prewarm(ctxRef.cwd).then(() => {
+				if (alive && ctxRef && isAgyModel(ctxRef)) {
+					void refreshQuotaHud(false);
+				}
+			});
+		}, delayMs);
+		prewarmTimer.unref?.();
+	};
+
+	pi.on("session_start", async (_event, ctx) => {
+		alive = true;
+		ctxRef = ctx;
+		manager.setUiContext(ctx);
+		restoreBranchBinding(ctx);
+		paintHud(true);
+		scheduleWarmAndQuota(ctx, PREWARM_DELAY_MS);
+	});
+
+	pi.on("model_select", async (_event, ctx) => {
+		alive = true;
+		ctxRef = ctx;
+		manager.setUiContext(ctx);
+		paintHud(true);
+		scheduleWarmAndQuota(ctx, 0);
+	});
+
+	pi.on("agent_end", (_event, ctx) => {
+		manager.cancelActiveTurn(ctx.sessionManager.getSessionId(), "Pi agent turn ended");
+	});
+
+	pi.on("session_tree", async (_event, ctx) => {
+		await manager.resetSession(ctx.sessionManager.getSessionId());
+	});
+
+	pi.on("session_compact", async (_event, ctx) => {
+		await manager.resetSession(ctx.sessionManager.getSessionId());
+	});
+
+	pi.on("session_shutdown", async () => {
+		alive = false;
+		if (prewarmTimer) {
+			clearTimeout(prewarmTimer);
+			prewarmTimer = undefined;
+		}
+		ctxRef = undefined;
+		lastLabelText = null;
+		lastInUse = null;
+		manager.setUiContext(undefined);
+		await manager.shutdown();
+	});
+
+	pi.on("cache_warming_decision", (_event, ctx) => {
+		if (isAgyModel(ctx)) return { action: "stop" };
+		return undefined;
+	});
+
+	if (isSubagent) return;
+
+	pi.registerCommand("agy", {
+		description: "Antigravity ACP status, live quota, model refresh, and session reset",
+		getArgumentCompletions: (prefix) => completeWords(WORDS, prefix),
+		handler: async (args, ctx) => {
+			alive = true;
+			ctxRef = ctx;
+			manager.setUiContext(ctx);
+			const { word } = splitArgs(args);
+			const found = word ? findWord(WORDS, word) : undefined;
+			if (word && !found) {
+				ctx.ui.notify(unknownWord("agy", word, WORDS), "error");
+				return;
+			}
+
+			if (found?.name === "reset") {
+				await manager.resetSession(ctx.sessionManager.getSessionId());
+				ctx.ui.notify("Antigravity ACP session binding cleared. Next turn starts fresh.", "info");
+				return;
+			}
+
+			if (found?.name === "models") {
+				try {
+					const discovered = await fetchAgyModels();
+					registerModels(toProviderModels(discovered));
+					ctx.ui.notify(
+						`Refreshed ${discovered.length} Antigravity models: ${discovered.map((m) => m.id).join(", ")}`,
+						"info",
+					);
+				} catch (err) {
+					ctx.ui.notify(
+						`Could not refresh AGY models: ${err instanceof Error ? err.message : String(err)}`,
+						"error",
+					);
+				}
+				return;
+			}
+
+			if (found?.name === "quota") {
+				const snap = await quota.fetch({ force: true });
+				paintHud(true);
+				if (!snap) {
+					ctx.ui.notify("Could not read `agy usage --json`. Is `agy` installed and signed in?", "error");
+					return;
+				}
+				ctx.ui.notify(formatQuotaReport(snap), "info");
+				return;
+			}
+
+			const snap = manager.getSnapshot(ctx.sessionManager.getSessionId());
+			const lines = [
+				"Antigravity ACP (safe mode · Option B)",
+				"",
+				`   process    : ${snap.alive ? `alive (${snap.agentVersion ?? "agy"})` : "idle (starts on first AGY turn)"}`,
+				`   session    : ${snap.sessionId ?? "none"}`,
+				`   model      : ${snap.currentModel ? `${snap.currentModel}${snap.currentThought ? ` (${snap.currentThought})` : ""}` : "not selected yet"}`,
+				`   tier       : ${snap.tierName ?? "unknown"}`,
+				`   pi tools   : ${snap.bridgedTools} bridged over loopback MCP`,
+				"   compaction : 75% ceiling (786.4k on Gemini 1M)",
+			];
+			const q = await quota.fetch({ force: false });
+			if (q) {
+				lines.push("", formatQuotaReport(q));
+			}
+			ctx.ui.notify(lines.join("\n"), "info");
+		},
+	});
+}

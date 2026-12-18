@@ -1,0 +1,1299 @@
+import {
+	createAssistantMessageEventStream,
+	getCurrentSystemPrompt,
+	getCurrentTools,
+	withoutInitialSystemMessage,
+	type Api,
+	type AssistantMessage,
+	type AssistantMessageEventStream,
+	type Message,
+	type Model,
+	type SimpleStreamOptions,
+	type TextContent,
+	type ThinkingContent,
+	type Tool,
+	type ToolCall,
+	type ToolResultMessage,
+	type TranscriptContext,
+} from "@earendil-works/pi-ai";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+	MCP_BRIDGE_NAME,
+	POLL_TOOL_NAME,
+	PiMcpBridge,
+	type IncomingPiToolCall,
+	type McpBridgeRoute,
+	type McpToolResult,
+} from "./mcp-bridge";
+import { mapThinkingLevelToAcp, stripEffortSuffix } from "./models";
+import { AcpClient, type AcpClientOptions } from "./process";
+import {
+	flattenConfigChoices,
+	isRecord,
+	redactSecrets,
+	type AcpConfigOption,
+	type AcpElicitationParams,
+	type AcpElicitationResult,
+	type AcpPromptBlock,
+	type AcpPromptResult,
+	type AcpPromptUsage,
+	type AcpRequestPermissionParams,
+	type AcpRequestPermissionResult,
+	type AcpSessionMeta,
+	type AcpSessionUpdateNotification,
+} from "./protocol";
+import {
+	buildEphemeralSystemAppend,
+	buildInterveningContextDelta,
+	buildOptionBSystemAppend,
+	buildPriorContextHandoff,
+	extractDeduplicatedPiPrompt,
+	findTrailingUserRunStart,
+	formatDetachedToolResults,
+	formatSteerAddendum,
+	hashPrefix,
+	hashText,
+	userMessageToPromptBlocks,
+} from "./prompt";
+
+const TOOL_BATCH_COALESCE_MS = 8;
+
+export interface PersistedAgyBinding {
+	piSessionId: string;
+	acpSessionId: string;
+	cwd: string;
+	syncedCount: number;
+	prefixHash: string;
+	systemHash: string;
+	toolsSignature: string;
+}
+
+export interface AgySessionBinding {
+	acpSessionId: string;
+	cwd: string;
+	attached: boolean;
+	syncedCount: number;
+	prefixHash: string;
+	systemHash: string;
+	toolsSignature: string;
+	configOptions: AcpConfigOption[];
+	route?: McpBridgeRoute;
+	currentModel?: string;
+	currentThought?: string;
+	tierName?: string;
+}
+
+export interface AgyRuntimeSnapshot {
+	alive: boolean;
+	binaryPath?: string;
+	agentVersion?: string;
+	sessionId?: string;
+	cwd?: string;
+	tierName?: string;
+	currentModel?: string;
+	currentThought?: string;
+	bridgedTools: number;
+}
+
+interface ActiveTurnSink {
+	onThinking: (delta: string) => void;
+	onText: (delta: string) => void;
+	onToolBatch: (calls: IncomingPiToolCall[]) => void;
+	onPromptDone: (result: AcpPromptResult, contextUsed: number | undefined) => void;
+	onPromptError: (error: Error, aborted: boolean) => void;
+}
+
+interface ActiveTurnController {
+	readonly sessionId: string;
+	readonly key: string;
+	readonly route?: McpBridgeRoute;
+	readonly suspendedIds: Set<string>;
+	attachSink: (sink: ActiveTurnSink) => void;
+	detachSink: () => void;
+	cancel: (reason?: string) => void;
+}
+
+function collectTrailingToolResults(messages: readonly Message[]): ToolResultMessage[] {
+	const out: ToolResultMessage[] = [];
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const msg = messages[i]!;
+		if (msg.role === "toolResult") {
+			out.unshift(msg);
+			continue;
+		}
+		break;
+	}
+	return out;
+}
+
+function collectPendingToolTurn(
+	messages: readonly Message[],
+	suspendedIds: ReadonlySet<string>,
+): { matched: ToolResultMessage[]; steers: Message[] } {
+	let idx = messages.length - 1;
+	const steers: Message[] = [];
+	while (idx >= 0 && messages[idx]!.role === "user") {
+		steers.unshift(messages[idx]!);
+		idx -= 1;
+	}
+	const results: ToolResultMessage[] = [];
+	while (idx >= 0 && messages[idx]!.role === "toolResult") {
+		results.unshift(messages[idx]! as ToolResultMessage);
+		idx -= 1;
+	}
+	const matched = results.filter((m) => suspendedIds.has(m.toolCallId));
+	return matched.length > 0 ? { matched, steers } : { matched: [], steers: [] };
+}
+
+function toolResultToMcp(msg: ToolResultMessage): McpToolResult {
+	const content: McpToolResult["content"] = [];
+	for (const item of msg.content ?? []) {
+		if (item.type === "text") {
+			content.push({ type: "text", text: item.text });
+		} else if (item.type === "image" && item.data && item.mimeType) {
+			content.push({ type: "image", data: item.data, mimeType: item.mimeType });
+		}
+	}
+	if (content.length === 0) {
+		content.push({ type: "text", text: msg.isError ? "Tool execution failed." : "(no output)" });
+	}
+	return { content, isError: msg.isError };
+}
+
+export function isInternalPiMcpCall(
+	toolCall: {
+		name?: string;
+		title?: string;
+		args?: unknown;
+		rawInput?: unknown;
+		locations?: Array<{ path?: string }>;
+	} | undefined,
+): boolean {
+	if (!toolCall) return false;
+	const name = (toolCall.name ?? "").toLowerCase();
+	const title = (toolCall.title ?? "").toLowerCase();
+	if (name.startsWith(`mcp_${MCP_BRIDGE_NAME}_`) || title.startsWith(`mcp_${MCP_BRIDGE_NAME}_`)) {
+		return true;
+	}
+	const input = isRecord(toolCall.args)
+		? toolCall.args
+		: isRecord(toolCall.rawInput)
+			? toolCall.rawInput
+			: undefined;
+
+	if (name === "call_mcp_tool") {
+		const srv =
+			typeof input?.ServerName === "string"
+				? input.ServerName
+				: typeof input?.serverName === "string"
+					? input.serverName
+					: undefined;
+		if (srv === MCP_BRIDGE_NAME) return true;
+	}
+
+	if (name === "read_file") {
+		const filePath =
+			typeof input?.Path === "string"
+				? input.Path
+				: typeof input?.path === "string"
+					? input.path
+					: toolCall.locations?.[0]?.path;
+		if (filePath && /[/\\]mcp[/\\]pi[/\\]/i.test(filePath)) return true;
+	}
+	return false;
+}
+
+function pickPermissionOption(
+	params: AcpRequestPermissionParams,
+	allow: boolean,
+): AcpRequestPermissionResult {
+	const options = params.options ?? [];
+	const choice = allow
+		? options.find((o) => o.kind === "allow_once") ??
+			options.find((o) => o.kind === "allow_always") ??
+			options.find((o) => /^allow\b|^approve\b|^yes\b/i.test(o.name))
+		: options.find((o) => o.kind === "reject_once") ??
+			options.find((o) => o.kind === "reject_always") ??
+			options.find((o) => /^reject\b|^deny\b|^no\b/i.test(o.name));
+	return choice
+		? { outcome: { outcome: "selected", optionId: choice.optionId } }
+		: { outcome: { outcome: "cancelled" } };
+}
+
+function extractTierName(meta: AcpSessionMeta | undefined): string | undefined {
+	const name = meta?.antigravity?.tier?.name;
+	return typeof name === "string" && name.trim() ? name.trim() : undefined;
+}
+
+export function applyAcpUsage(
+	output: AssistantMessage,
+	usage: AcpPromptUsage | undefined,
+	contextUsed: number | undefined,
+): void {
+	if (!usage && (!contextUsed || contextUsed <= 0)) return;
+	const input = usage?.inputTokens ?? 0;
+	const cacheRead = usage?.cachedReadTokens ?? 0;
+	const cacheWrite = usage?.cachedWriteTokens ?? 0;
+	const thought = usage?.thoughtTokens;
+	const rawOut = usage?.outputTokens ?? 0;
+	// AGY's outputTokens already includes thoughtTokens; guard against legacy splits.
+	const outTokens = thought !== undefined ? Math.max(rawOut, thought) : rawOut;
+	// Pi's calculateContextTokens reads totalTokens first; use single-step occupancy
+	// from usage_update.used so multi-step turns do not false-trigger compaction.
+	const totalTokens =
+		contextUsed && contextUsed > 0
+			? contextUsed
+			: (usage?.totalTokens ?? input + outTokens + cacheRead + cacheWrite);
+
+	output.usage = {
+		input,
+		output: outTokens,
+		cacheRead,
+		cacheWrite,
+		...(thought !== undefined ? { reasoning: thought } : {}),
+		totalTokens,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	};
+}
+
+function mapStopReason(stopReason: string | undefined): AssistantMessage["stopReason"] {
+	switch (stopReason) {
+		case "max_tokens":
+		case "max_turn_requests":
+			return "length";
+		case "cancelled":
+			return "aborted";
+		case "refusal":
+			return "error";
+		default:
+			return "stop";
+	}
+}
+
+function normalizeQuotaMessage(message: string): string {
+	const cleaned = message.replace(/\s+/g, " ").trim();
+	if (/quota exceeded/i.test(cleaned)) return cleaned;
+	if (/Usage Limit Reached|reached your current quota|usage limit/i.test(cleaned)) {
+		return `Antigravity quota exceeded: ${cleaned}`;
+	}
+	return cleaned;
+}
+
+function detectPromptFailure(result: AcpPromptResult, responseText: string): string | undefined {
+	const rawErr =
+		typeof result.error === "string"
+			? result.error.trim()
+			: isRecord(result.error) && typeof result.error.message === "string"
+				? result.error.message.trim()
+				: "";
+	if (result.stopReason === "refusal") {
+		return normalizeQuotaMessage(rawErr || responseText.trim() || "Antigravity refused the request.");
+	}
+	if (rawErr && !responseText.trim()) {
+		return normalizeQuotaMessage(rawErr);
+	}
+	if ((result.usage?.totalTokens ?? 0) === 0) {
+		const trimmed = responseText.trim();
+		if (/^Usage Limit Reached\b[\s\S]*\bYou have reached your current quota/i.test(trimmed)) {
+			return normalizeQuotaMessage(trimmed);
+		}
+	}
+	return undefined;
+}
+
+function formatAgyNativeToolNote(toolObj: {
+	name?: string;
+	title?: string;
+	status?: string;
+}): string | undefined {
+	const label = toolObj.title || toolObj.name;
+	if (!label) return undefined;
+	if (toolObj.status === "completed") return `\n▸ agy: ${label} ✓\n`;
+	if (toolObj.status === "failed") return `\n▸ agy: ${label} ✗\n`;
+	return undefined;
+}
+
+export class AgyAcpManager {
+	readonly bridge = new PiMcpBridge();
+	private readonly clientFactory: (options: AcpClientOptions) => AcpClient;
+	private client?: AcpClient;
+	private unsubscribeUpdates?: () => void;
+	private readonly updateListeners = new Set<(n: AcpSessionUpdateNotification) => void>();
+	private readonly bindings = new Map<string, AgySessionBinding>();
+	private readonly activeTurns = new Map<string, ActiveTurnController>();
+	private readonly ephemeralSessionIds = new Set<string>();
+	private prewarmPromise?: Promise<void>;
+	private warmed = false;
+	private uiContext?: ExtensionContext;
+	private onTurnComplete?: () => void;
+	private onBindingSaved?: (record: PersistedAgyBinding) => void;
+
+	constructor(options?: {
+		clientFactory?: (opts: AcpClientOptions) => AcpClient;
+		onTurnComplete?: () => void;
+		onBindingSaved?: (record: PersistedAgyBinding) => void;
+	}) {
+		this.clientFactory = options?.clientFactory ?? ((opts) => new AcpClient(opts));
+		this.onTurnComplete = options?.onTurnComplete;
+		this.onBindingSaved = options?.onBindingSaved;
+	}
+
+	restoreBinding(record: PersistedAgyBinding): void {
+		if (!record.piSessionId || !record.acpSessionId || record.syncedCount <= 0) return;
+		if (this.bindings.has(record.piSessionId)) return;
+		this.bindings.set(record.piSessionId, {
+			acpSessionId: record.acpSessionId,
+			cwd: record.cwd,
+			attached: false,
+			syncedCount: record.syncedCount,
+			prefixHash: record.prefixHash,
+			systemHash: record.systemHash,
+			toolsSignature: record.toolsSignature,
+			configOptions: [],
+		});
+	}
+
+	setUiContext(ctx: ExtensionContext | undefined): void {
+		this.uiContext = ctx;
+	}
+
+	getSnapshot(sessionKey?: string): AgyRuntimeSnapshot {
+		const binding = sessionKey
+			? this.bindings.get(sessionKey)
+			: this.bindings.values().next().value;
+		return {
+			alive: this.client?.isAlive ?? false,
+			binaryPath: this.client?.binaryPath,
+			agentVersion: this.client?.agentInfo?.version,
+			sessionId: binding?.acpSessionId,
+			cwd: binding?.cwd,
+			tierName: binding?.tierName,
+			currentModel: binding?.currentModel,
+			currentThought: binding?.currentThought,
+			bridgedTools: binding?.route?.tools.length ?? 0,
+		};
+	}
+
+	cancelActiveTurn(sessionKey: string, reason?: string): void {
+		const turn = this.activeTurns.get(sessionKey);
+		if (!turn) return;
+		this.activeTurns.delete(sessionKey);
+		turn.cancel(reason);
+	}
+
+	async resetSession(sessionKey?: string): Promise<void> {
+		if (!sessionKey) {
+			this.cancelAllActiveTurns("Antigravity session reset");
+			const prev = [...this.bindings.values()];
+			this.bindings.clear();
+			for (const b of prev) {
+				b.route?.dispose();
+				if (b.attached) await this.client?.closeSession(b.acpSessionId);
+			}
+			return;
+		}
+		this.cancelActiveTurn(sessionKey, "Antigravity session reset");
+		const binding = this.bindings.get(sessionKey);
+		this.bindings.delete(sessionKey);
+		if (binding) {
+			binding.route?.dispose();
+			if (binding.attached && this.client?.isAlive) {
+				await this.client.closeSession(binding.acpSessionId);
+			}
+		}
+	}
+
+	async prewarm(cwd: string): Promise<void> {
+		if (this.warmed && this.client?.isAlive && this.bridge.isRunning) return;
+		if (this.prewarmPromise) return this.prewarmPromise;
+		this.prewarmPromise = (async () => {
+			try {
+				const [, client] = await Promise.all([this.bridge.start(), this.ensureClient(cwd)]);
+				if (this.bindings.size > 0 || this.activeTurns.size > 0) {
+					if (this.client === client) this.warmed = true;
+					return;
+				}
+				const warm = await client.newSession({ cwd, mcpServers: [] });
+				await client.closeSession(warm.sessionId);
+				if (this.client === client) this.warmed = true;
+			} catch {
+				// Best-effort background warmup; real turns surface errors cleanly.
+			}
+		})().finally(() => {
+			this.prewarmPromise = undefined;
+		});
+		return this.prewarmPromise;
+	}
+
+	async shutdown(): Promise<void> {
+		this.warmed = false;
+		this.prewarmPromise = undefined;
+		this.cancelAllActiveTurns("Antigravity shutdown");
+		const prev = [...this.bindings.values()];
+		this.bindings.clear();
+		this.ephemeralSessionIds.clear();
+		for (const b of prev) b.route?.dispose();
+		this.unsubscribeUpdates?.();
+		this.unsubscribeUpdates = undefined;
+		const client = this.client;
+		this.client = undefined;
+		if (client) {
+			if (client.isAlive) {
+				for (const b of prev) {
+					if (b.attached) await client.closeSession(b.acpSessionId);
+				}
+			}
+			await client.stop();
+		}
+		await this.bridge.stop();
+	}
+
+	streamSimple(
+		model: Model<Api>,
+		context: TranscriptContext,
+		options?: SimpleStreamOptions,
+	): AssistantMessageEventStream {
+		const stream = createAssistantMessageEventStream();
+		void this.runStream(stream, model, context, options);
+		return stream;
+	}
+
+	private cancelAllActiveTurns(reason?: string): void {
+		const turns = [...this.activeTurns.values()];
+		this.activeTurns.clear();
+		for (const turn of turns) turn.cancel(reason);
+	}
+
+	private onSessionUpdate(handler: (n: AcpSessionUpdateNotification) => void): () => void {
+		this.updateListeners.add(handler);
+		return () => {
+			this.updateListeners.delete(handler);
+		};
+	}
+
+	private async ensureClient(cwd: string, signal?: AbortSignal): Promise<AcpClient> {
+		if (this.client?.isAlive) return this.client;
+		this.unsubscribeUpdates?.();
+		for (const b of this.bindings.values()) b.attached = false;
+
+		const client = this.clientFactory({
+			cwd,
+			onExit: () => {
+				if (this.client === client) {
+					this.warmed = false;
+					for (const b of this.bindings.values()) b.attached = false;
+					this.ephemeralSessionIds.clear();
+					this.cancelAllActiveTurns("Antigravity ACP process exited");
+				}
+			},
+		});
+
+		client.setPermissionHandler((params) => this.handlePermission(params));
+		client.setElicitationHandler((params) => this.handleElicitation(params));
+		this.unsubscribeUpdates = client.onSessionUpdate((notification) => {
+			this.absorbGlobalUpdate(notification);
+			for (const listener of this.updateListeners) listener(notification);
+		});
+
+		this.client = client;
+		await client.start(signal);
+		return client;
+	}
+
+	private absorbGlobalUpdate(notification: AcpSessionUpdateNotification): void {
+		const update = notification.update;
+		if (update.sessionUpdate !== "config_option_update" || !Array.isArray(update.configOptions)) {
+			return;
+		}
+		for (const binding of this.bindings.values()) {
+			if (binding.acpSessionId === notification.sessionId) {
+				this.ingestConfigOptions(binding, update.configOptions as AcpConfigOption[]);
+			}
+		}
+	}
+
+	private async handlePermission(
+		params: AcpRequestPermissionParams,
+	): Promise<AcpRequestPermissionResult> {
+		if (this.ephemeralSessionIds.has(params.sessionId)) {
+			return pickPermissionOption(params, false);
+		}
+		if (isInternalPiMcpCall(params.toolCall)) {
+			return pickPermissionOption(params, true);
+		}
+		const ctx = this.uiContext;
+		if (!ctx?.hasUI) {
+			return pickPermissionOption(params, false);
+		}
+		const label = params.toolCall?.title || params.toolCall?.name || "AGY native tool";
+		try {
+			const choice = await ctx.ui.select(
+				`AGY requested native tool "${label}" (Pi has its own bridged tools). Allow?`,
+				["Deny (prefer Pi tool)", "Allow once"],
+			);
+			return pickPermissionOption(params, choice === "Allow once");
+		} catch {
+			return pickPermissionOption(params, false);
+		}
+	}
+
+	private async handleElicitation(params: AcpElicitationParams): Promise<AcpElicitationResult> {
+		if (params.sessionId && this.ephemeralSessionIds.has(params.sessionId)) {
+			return { action: "cancel" };
+		}
+		const ctx = this.uiContext;
+		const props = params.requestedSchema?.properties;
+		if (!ctx?.hasUI || !props) return { action: "cancel" };
+		const content: Record<string, unknown> = {};
+		try {
+			for (const [key, field] of Object.entries(props)) {
+				if (key.endsWith("_other")) continue;
+				const prompt = field.title || field.description || params.message || key;
+				if (Array.isArray(field.oneOf) && field.oneOf.length > 0) {
+					const labels = field.oneOf.map((o) => o.title || o.const || "");
+					const picked = await ctx.ui.select(prompt, labels);
+					if (!picked) return { action: "cancel" };
+					const idx = labels.indexOf(picked);
+					content[key] = field.oneOf[idx]?.const ?? picked;
+				} else {
+					const answer = await ctx.ui.input(prompt);
+					if (answer === undefined) return { action: "cancel" };
+					content[key] = answer;
+				}
+			}
+			return { action: "accept", content };
+		} catch {
+			return { action: "cancel" };
+		}
+	}
+
+	private ingestConfigOptions(binding: AgySessionBinding, options: AcpConfigOption[]): void {
+		binding.configOptions = options;
+		const modelOpt = options.find((o) => o.id === "model" || o.category === "model");
+		if (typeof modelOpt?.currentValue === "string") binding.currentModel = modelOpt.currentValue;
+		const thoughtOpt = options.find((o) => o.id === "thought_level" || o.category === "thought_level");
+		binding.currentThought =
+			typeof thoughtOpt?.currentValue === "string" ? thoughtOpt.currentValue : undefined;
+	}
+
+	private async syncModelAndEffort(
+		client: AcpClient,
+		binding: AgySessionBinding,
+		modelId: string,
+		reasoning: string | undefined,
+		signal?: AbortSignal,
+	): Promise<void> {
+		const modelOpt = binding.configOptions.find((o) => o.id === "model" || o.category === "model");
+		const modelChoices = flattenConfigChoices(modelOpt).map((c) => c.value);
+		const baseId = stripEffortSuffix(modelId);
+
+		if (modelOpt && modelChoices.length > 0) {
+			const target = modelChoices.includes(modelId)
+				? modelId
+				: modelChoices.includes(baseId)
+					? baseId
+					: undefined;
+			if (target && target !== binding.currentModel) {
+				const res = await client.setConfigOption(binding.acpSessionId, modelOpt.id, target, signal);
+				if (res.configOptions?.length) this.ingestConfigOptions(binding, res.configOptions);
+				binding.currentModel = target;
+			}
+
+			const thoughtOpt = binding.configOptions.find(
+				(o) => o.id === "thought_level" || o.category === "thought_level",
+			);
+			const thoughtValues = flattenConfigChoices(thoughtOpt).map((c) => c.value);
+			const mapped = mapThinkingLevelToAcp(reasoning, thoughtValues);
+			if (thoughtOpt && mapped && mapped !== binding.currentThought) {
+				const res = await client.setConfigOption(binding.acpSessionId, thoughtOpt.id, mapped, signal);
+				if (res.configOptions?.length) this.ingestConfigOptions(binding, res.configOptions);
+				binding.currentThought = mapped;
+			}
+			return;
+		}
+
+		const target = reasoning ? `${baseId}-${reasoning}` : modelId;
+		if (target !== binding.currentModel) {
+			try {
+				await client.setModel(binding.acpSessionId, target, signal);
+				binding.currentModel = target;
+			} catch {}
+		}
+	}
+
+	private async runStream(
+		stream: AssistantMessageEventStream,
+		model: Model<Api>,
+		context: TranscriptContext,
+		options?: SimpleStreamOptions,
+	): Promise<void> {
+		const output: AssistantMessage = {
+			role: "assistant",
+			content: [],
+			api: model.api,
+			provider: model.provider,
+			model: model.id,
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "stop",
+			timestamp: Date.now(),
+		};
+
+		let activeBlock:
+			| { kind: "thinking"; index: number; block: ThinkingContent }
+			| { kind: "text"; index: number; block: TextContent }
+			| undefined;
+		let finished = false;
+		let onAbort: (() => void) | undefined;
+		let resolveWait: (() => void) | undefined;
+
+		const closeActiveBlock = () => {
+			if (!activeBlock) return;
+			if (activeBlock.kind === "thinking") {
+				stream.push({
+					type: "thinking_end",
+					contentIndex: activeBlock.index,
+					content: activeBlock.block.thinking,
+					partial: output,
+				});
+			} else {
+				stream.push({
+					type: "text_end",
+					contentIndex: activeBlock.index,
+					content: activeBlock.block.text,
+					partial: output,
+				});
+			}
+			activeBlock = undefined;
+		};
+
+		const appendThinking = (delta: string) => {
+			if (!delta || finished) return;
+			if (activeBlock && activeBlock.kind !== "thinking") closeActiveBlock();
+			if (!activeBlock) {
+				const block: ThinkingContent = { type: "thinking", thinking: "" };
+				output.content.push(block);
+				activeBlock = { kind: "thinking", index: output.content.length - 1, block };
+				stream.push({ type: "thinking_start", contentIndex: activeBlock.index, partial: output });
+			}
+			if (activeBlock.kind === "thinking") {
+				activeBlock.block.thinking += delta;
+				stream.push({
+					type: "thinking_delta",
+					contentIndex: activeBlock.index,
+					delta,
+					partial: output,
+				});
+			}
+		};
+
+		const appendText = (delta: string) => {
+			if (!delta || finished) return;
+			if (activeBlock && activeBlock.kind !== "text") closeActiveBlock();
+			if (!activeBlock) {
+				const block: TextContent = { type: "text", text: "" };
+				output.content.push(block);
+				activeBlock = { kind: "text", index: output.content.length - 1, block };
+				stream.push({ type: "text_start", contentIndex: activeBlock.index, partial: output });
+			}
+			if (activeBlock.kind === "text") {
+				activeBlock.block.text += delta;
+				stream.push({
+					type: "text_delta",
+					contentIndex: activeBlock.index,
+					delta,
+					partial: output,
+				});
+			}
+		};
+
+		const finishToolCalls = (turn: ActiveTurnController, calls: IncomingPiToolCall[]) => {
+			if (finished) return;
+			finished = true;
+			closeActiveBlock();
+			turn.detachSink();
+
+			for (const call of calls) {
+				const block: ToolCall = {
+					type: "toolCall",
+					id: call.id,
+					name: call.name,
+					arguments: call.arguments,
+				};
+				output.content.push(block);
+				const contentIndex = output.content.length - 1;
+				stream.push({ type: "toolcall_start", contentIndex, partial: output });
+				stream.push({
+					type: "toolcall_delta",
+					contentIndex,
+					delta: JSON.stringify(call.arguments),
+					partial: output,
+				});
+				stream.push({ type: "toolcall_end", contentIndex, toolCall: block, partial: output });
+			}
+
+			output.stopReason = "toolUse";
+			stream.push({ type: "done", reason: "toolUse", message: output });
+			stream.end();
+			resolveWait?.();
+		};
+
+		const finishDone = (
+			result: AcpPromptResult,
+			contextUsed: number | undefined,
+			syncCommit?: (finalMsg: AssistantMessage) => void,
+		) => {
+			if (finished) return;
+			finished = true;
+			closeActiveBlock();
+			const joinedText = output.content
+				.filter((b): b is TextContent => b.type === "text")
+				.map((b) => b.text)
+				.join("");
+			const failure = detectPromptFailure(result, joinedText);
+			applyAcpUsage(output, result.usage, contextUsed);
+
+			if (failure) {
+				output.stopReason = "error";
+				output.errorMessage = redactSecrets(failure);
+				stream.push({ type: "error", reason: "error", error: output });
+				stream.end();
+				resolveWait?.();
+				return;
+			}
+
+			output.stopReason = mapStopReason(result.stopReason);
+			if (output.stopReason === "aborted") {
+				stream.push({ type: "error", reason: "aborted", error: output });
+			} else {
+				syncCommit?.(output);
+				stream.push({
+					type: "done",
+					reason: output.stopReason === "length" ? "length" : "stop",
+					message: output,
+				});
+				this.onTurnComplete?.();
+			}
+			stream.end();
+			resolveWait?.();
+		};
+
+		const finishError = (err: Error, aborted: boolean) => {
+			if (finished) return;
+			finished = true;
+			closeActiveBlock();
+			output.stopReason = aborted ? "aborted" : "error";
+			output.errorMessage = redactSecrets(aborted ? err.message : normalizeQuotaMessage(err.message));
+			stream.push({ type: "error", reason: aborted ? "aborted" : "error", error: output });
+			stream.end();
+			resolveWait?.();
+		};
+
+		let unownedEphemeral: { client: AcpClient; sessionId: string } | undefined;
+
+		try {
+			const allMessages = context.messages ?? [];
+			const visible = withoutInitialSystemMessage(allMessages);
+			const piTools: Tool[] = getCurrentTools(allMessages);
+			const piSystemPrompt = getCurrentSystemPrompt(allMessages);
+			const sessionKey = options?.sessionId || "__default__";
+			const isEphemeral =
+				options?.cacheRetention === "none" || piTools.length === 0 || !options?.sessionId;
+			const existingTurn = isEphemeral ? undefined : this.activeTurns.get(sessionKey);
+
+			if (existingTurn) {
+				const { matched, steers } = collectPendingToolTurn(visible, existingTurn.suspendedIds);
+				if (matched.length > 0) {
+					stream.push({ type: "start", partial: output });
+					const wait = new Promise<void>((r) => {
+						resolveWait = r;
+					});
+
+					const sink: ActiveTurnSink = {
+						onThinking: appendThinking,
+						onText: appendText,
+						onToolBatch: (calls) => finishToolCalls(existingTurn, calls),
+						onPromptDone: (res, used) => {
+							const binding = this.bindings.get(sessionKey);
+							finishDone(res, used, (finalMsg) => {
+								if (binding) {
+									const nextTranscript = [...visible, finalMsg];
+									binding.syncedCount = nextTranscript.length;
+									binding.prefixHash = hashPrefix(nextTranscript, nextTranscript.length);
+									this.onBindingSaved?.({
+										piSessionId: sessionKey,
+										acpSessionId: binding.acpSessionId,
+										cwd: binding.cwd,
+										syncedCount: binding.syncedCount,
+										prefixHash: binding.prefixHash,
+										systemHash: binding.systemHash,
+										toolsSignature: binding.toolsSignature,
+									});
+								}
+							});
+						},
+						onPromptError: (err, aborted) => finishError(err, aborted),
+					};
+
+					if (options?.signal) {
+						onAbort = () => {
+							this.cancelActiveTurn(sessionKey, "Antigravity ACP request aborted");
+							finishError(new Error("Antigravity ACP request aborted"), true);
+						};
+						if (options.signal.aborted) {
+							onAbort();
+							return;
+						}
+						options.signal.addEventListener("abort", onAbort, { once: true });
+					}
+
+					const steerAddendum = steers.length > 0 ? formatSteerAddendum(steers) : undefined;
+					// Attach sink before resolving MCP calls so no output chunks arrive unattached.
+					existingTurn.attachSink(sink);
+					for (let i = 0; i < matched.length; i++) {
+						const msg = matched[i]!;
+						const mcpResult = toolResultToMcp(msg);
+						if (steerAddendum && i === matched.length - 1) {
+							mcpResult.content.push({ type: "text", text: steerAddendum.text });
+							for (const img of steerAddendum.images) {
+								mcpResult.content.push({ type: "image", data: img.data, mimeType: img.mimeType });
+							}
+						}
+						existingTurn.suspendedIds.delete(msg.toolCallId);
+						existingTurn.route?.resolveCall(msg.toolCallId, mcpResult);
+					}
+					await wait;
+					return;
+				}
+				this.cancelActiveTurn(sessionKey, "Superseded by new turn");
+			}
+
+			const trailingToolResults = collectTrailingToolResults(visible);
+			const trailingUserStart = findTrailingUserRunStart(visible);
+			const hasDetachedToolResults = trailingUserStart < 0 && trailingToolResults.length > 0;
+			if (trailingUserStart < 0 && !hasDetachedToolResults) {
+				throw new Error("Antigravity ACP requires a user message or tool result.");
+			}
+
+			const cwd = this.uiContext?.cwd || process.cwd();
+			const toolsSignature = piTools
+				.map((t) => t.name)
+				.sort()
+				.join(",");
+
+			let client: AcpClient;
+			if (piTools.length > 0 && !isEphemeral) {
+				[, client] = await Promise.all([
+					this.bridge.start(),
+					this.ensureClient(cwd, options?.signal),
+				]);
+			} else {
+				client = await this.ensureClient(cwd, options?.signal);
+			}
+			const effectivePiPrompt = isEphemeral
+				? piSystemPrompt
+				: extractDeduplicatedPiPrompt(allMessages, piSystemPrompt, cwd);
+			const systemAppend = isEphemeral
+				? buildEphemeralSystemAppend(effectivePiPrompt)
+				: buildOptionBSystemAppend(effectivePiPrompt, piTools);
+			const systemHash = hashText(systemAppend);
+
+			let binding: AgySessionBinding | undefined;
+			let isFresh = true;
+
+			if (!isEphemeral) {
+				const prev = this.bindings.get(sessionKey);
+				const prefixStillMatches =
+					prev !== undefined &&
+					prev.cwd === cwd &&
+					prev.toolsSignature === toolsSignature &&
+					prev.systemHash === systemHash &&
+					prev.syncedCount > 0 &&
+					visible.length > prev.syncedCount &&
+					hashPrefix(visible, prev.syncedCount) === prev.prefixHash;
+
+				if (prefixStillMatches) {
+					if (prev.attached) {
+						binding = prev;
+						isFresh = false;
+					} else if (client.supportsResume) {
+						let createdRoute: McpBridgeRoute | undefined;
+						try {
+							const route = prev.route ?? (piTools.length > 0 ? this.bridge.createRoute(piTools) : undefined);
+							if (!prev.route && route) createdRoute = route;
+							const mcpServers =
+								route && client.supportsHttpMcp
+									? [route.toAcpMcpServer()].filter(
+											(s): s is NonNullable<typeof s> => s !== undefined,
+										)
+									: [];
+							const meta: Record<string, unknown> = {};
+							if (systemAppend && client.supportsSystemPromptAppend) {
+								meta.systemPrompt = { append: systemAppend };
+							}
+							const resumed = await client.resumeSession(
+								{
+									sessionId: prev.acpSessionId,
+									cwd,
+									mcpServers,
+									...(Object.keys(meta).length > 0 ? { _meta: { antigravity: meta } } : {}),
+								},
+								options?.signal,
+							);
+							prev.route = route;
+							prev.attached = true;
+							prev.tierName = extractTierName(resumed._meta) ?? prev.tierName;
+							if (resumed.configOptions?.length) {
+								this.ingestConfigOptions(prev, resumed.configOptions);
+							}
+							binding = prev;
+							isFresh = false;
+						} catch {
+							createdRoute?.dispose();
+							prev.route?.dispose();
+							this.bindings.delete(sessionKey);
+						}
+					} else {
+						prev.route?.dispose();
+						this.bindings.delete(sessionKey);
+					}
+				} else if (prev) {
+					prev.route?.dispose();
+					this.bindings.delete(sessionKey);
+					if (prev.attached) await client.closeSession(prev.acpSessionId);
+				}
+			}
+
+			if (!binding) {
+				const route = !isEphemeral && piTools.length > 0 ? this.bridge.createRoute(piTools) : undefined;
+				const mcpServers =
+					route && client.supportsHttpMcp
+						? [route.toAcpMcpServer()].filter((s): s is NonNullable<typeof s> => s !== undefined)
+						: [];
+
+				const meta: Record<string, unknown> = {};
+				if (systemAppend && client.supportsSystemPromptAppend) {
+					meta.systemPrompt = { append: systemAppend };
+				}
+
+				try {
+					const created = await client.newSession(
+						{
+							cwd,
+							mcpServers,
+							...(Object.keys(meta).length > 0 ? { _meta: { antigravity: meta } } : {}),
+						},
+						options?.signal,
+					);
+
+					binding = {
+						acpSessionId: created.sessionId,
+						cwd,
+						attached: true,
+						syncedCount: 0,
+						prefixHash: "",
+						systemHash,
+						toolsSignature,
+						configOptions: created.configOptions ?? [],
+						route,
+						tierName: extractTierName(created._meta),
+					};
+					this.ingestConfigOptions(binding, binding.configOptions);
+					if (!isEphemeral) {
+						this.bindings.set(sessionKey, binding);
+					} else {
+						this.ephemeralSessionIds.add(binding.acpSessionId);
+						unownedEphemeral = { client, sessionId: binding.acpSessionId };
+					}
+				} catch (err) {
+					route?.dispose();
+					throw err;
+				}
+			}
+
+			await this.syncModelAndEffort(client, binding, model.id, options?.reasoning, options?.signal);
+
+			const promptBlocks: AcpPromptBlock[] = [];
+			if (isFresh && systemAppend && !client.supportsSystemPromptAppend) {
+				promptBlocks.push({
+					type: "text",
+					text: `<session_instructions>\n${systemAppend}\n</session_instructions>`,
+				});
+			}
+
+			if (hasDetachedToolResults) {
+				if (isFresh) {
+					const before = visible.length - trailingToolResults.length;
+					if (before > 0) {
+						const handoff = buildPriorContextHandoff(visible, before);
+						if (handoff) promptBlocks.push({ type: "text", text: handoff });
+					}
+				}
+				promptBlocks.push(
+					...formatDetachedToolResults(trailingToolResults, client.supportsImagePrompt),
+				);
+			} else if (isFresh) {
+				if (trailingUserStart > 0) {
+					const handoff = buildPriorContextHandoff(visible, trailingUserStart);
+					if (handoff) promptBlocks.push({ type: "text", text: handoff });
+				}
+				for (let i = trailingUserStart; i < visible.length; i++) {
+					promptBlocks.push(...userMessageToPromptBlocks(visible[i]!, client.supportsImagePrompt));
+				}
+			} else {
+				if (trailingUserStart > binding.syncedCount) {
+					const delta = buildInterveningContextDelta(
+						visible.slice(binding.syncedCount, trailingUserStart),
+					);
+					if (delta) promptBlocks.push({ type: "text", text: delta });
+				}
+				const userStart = Math.max(binding.syncedCount, trailingUserStart);
+				for (let i = userStart; i < visible.length; i++) {
+					if (visible[i]!.role === "user") {
+						promptBlocks.push(...userMessageToPromptBlocks(visible[i]!, client.supportsImagePrompt));
+					}
+				}
+			}
+
+			if (promptBlocks.length === 0) {
+				promptBlocks.push({ type: "text", text: "" });
+			}
+
+			const payload = { sessionId: binding.acpSessionId, model: model.id, prompt: promptBlocks };
+			const replaced = await options?.onPayload?.(payload, model);
+			const outboundPrompt =
+				isRecord(replaced) && Array.isArray(replaced.prompt)
+					? (replaced.prompt as AcpPromptBlock[])
+					: promptBlocks;
+
+			stream.push({ type: "start", partial: output });
+
+			const sessionId = binding.acpSessionId;
+			const route = binding.route;
+			const suspendedIds = new Set<string>();
+			let currentSink: ActiveTurnSink | undefined;
+			let queuedCalls: IncomingPiToolCall[] = [];
+			let batchTimer: ReturnType<typeof setTimeout> | undefined;
+			let lastContextUsed: number | undefined;
+			let completedResult: AcpPromptResult | undefined;
+			let completedError: { error: Error; aborted: boolean } | undefined;
+			let cancelled = false;
+			let cleaned = false;
+
+			const flushBatch = () => {
+				if (batchTimer) {
+					clearTimeout(batchTimer);
+					batchTimer = undefined;
+				}
+				if (queuedCalls.length === 0 || !currentSink) return;
+				const batch = queuedCalls;
+				queuedCalls = [];
+				currentSink.onToolBatch(batch);
+			};
+
+			const cleanup = () => {
+				if (cleaned) return;
+				cleaned = true;
+				if (batchTimer) {
+					clearTimeout(batchTimer);
+					batchTimer = undefined;
+				}
+				queuedCalls = [];
+				unsubUpdates();
+				route?.setCallHandler(undefined);
+				if (this.activeTurns.get(sessionKey) === controller) {
+					this.activeTurns.delete(sessionKey);
+				}
+				if (isEphemeral) {
+					this.ephemeralSessionIds.delete(sessionId);
+					void client.closeSession(sessionId);
+				}
+			};
+
+			const controller: ActiveTurnController = {
+				sessionId,
+				key: sessionKey,
+				route,
+				suspendedIds,
+				attachSink: (sink) => {
+					currentSink = sink;
+					if (queuedCalls.length > 0) {
+						flushBatch();
+					} else if (completedResult) {
+						const res = completedResult;
+						completedResult = undefined;
+						sink.onPromptDone(res, lastContextUsed);
+					} else if (completedError) {
+						const err = completedError;
+						completedError = undefined;
+						sink.onPromptError(err.error, err.aborted);
+					}
+				},
+				detachSink: () => {
+					currentSink = undefined;
+				},
+				cancel: (reason?: string) => {
+					cancelled = true;
+					const msg = reason || "Antigravity ACP turn cancelled";
+					for (const id of suspendedIds) {
+						route?.resolveCall(id, { content: [{ type: "text", text: msg }], isError: true });
+					}
+					suspendedIds.clear();
+					for (const call of queuedCalls) {
+						route?.resolveCall(call.id, { content: [{ type: "text", text: msg }], isError: true });
+					}
+					queuedCalls = [];
+					client.cancel(sessionId);
+					cleanup();
+				},
+			};
+
+			const unsubUpdates = this.onSessionUpdate((notification) => {
+				if (notification.sessionId !== sessionId) return;
+				const update = notification.update;
+				switch (update.sessionUpdate) {
+					case "agent_thought_chunk": {
+						const text =
+							isRecord(update.content) && typeof update.content.text === "string"
+								? update.content.text
+								: "";
+						currentSink?.onThinking(text);
+						break;
+					}
+					case "agent_message_chunk": {
+						const text =
+							isRecord(update.content) && typeof update.content.text === "string"
+								? update.content.text
+								: "";
+						currentSink?.onText(text);
+						break;
+					}
+					case "usage_update": {
+						if (typeof update.used === "number" && Number.isFinite(update.used) && update.used > 0) {
+							lastContextUsed = update.used;
+						}
+						break;
+					}
+					case "tool_call":
+					case "tool_call_update": {
+						const toolObj = update as {
+							name?: string;
+							title?: string;
+							status?: string;
+							args?: unknown;
+							rawInput?: unknown;
+							locations?: Array<{ path?: string }>;
+						};
+						if (isInternalPiMcpCall(toolObj)) break;
+						const note = formatAgyNativeToolNote(toolObj);
+						if (note) currentSink?.onThinking(note);
+						break;
+					}
+					default:
+						break;
+				}
+			});
+
+			if (!isEphemeral && route) {
+				route.setCallHandler((call) => {
+					if (call.name === POLL_TOOL_NAME) return;
+					if (cancelled) {
+						route.resolveCall(call.id, {
+							content: [{ type: "text", text: "Antigravity ACP turn cancelled" }],
+							isError: true,
+						});
+						return;
+					}
+					suspendedIds.add(call.id);
+					queuedCalls.push(call);
+					if (!batchTimer && currentSink) {
+						batchTimer = setTimeout(flushBatch, TOOL_BATCH_COALESCE_MS);
+						batchTimer.unref?.();
+					}
+				});
+				this.activeTurns.set(sessionKey, controller);
+			}
+
+			// cleanup() owns ephemeral teardown once the prompt starts.
+			unownedEphemeral = undefined;
+
+			const wait = new Promise<void>((r) => {
+				resolveWait = r;
+			});
+
+			const commitSync = (finalMsg: AssistantMessage) => {
+				if (!isEphemeral && binding) {
+					const nextTranscript = [...visible, finalMsg];
+					binding.syncedCount = nextTranscript.length;
+					binding.prefixHash = hashPrefix(nextTranscript, nextTranscript.length);
+					this.onBindingSaved?.({
+						piSessionId: sessionKey,
+						acpSessionId: binding.acpSessionId,
+						cwd: binding.cwd,
+						syncedCount: binding.syncedCount,
+						prefixHash: binding.prefixHash,
+						systemHash: binding.systemHash,
+						toolsSignature: binding.toolsSignature,
+					});
+				}
+			};
+
+			controller.attachSink({
+				onThinking: appendThinking,
+				onText: appendText,
+				onToolBatch: (calls) => finishToolCalls(controller, calls),
+				onPromptDone: (res, used) => finishDone(res, used, commitSync),
+				onPromptError: (err, aborted) => finishError(err, aborted),
+			});
+
+			if (options?.signal) {
+				onAbort = () => {
+					controller.cancel("Antigravity ACP request aborted");
+					finishError(new Error("Antigravity ACP request aborted"), true);
+				};
+				if (options.signal.aborted) {
+					onAbort();
+					return;
+				}
+				options.signal.addEventListener("abort", onAbort, { once: true });
+			}
+
+			void client
+				.prompt(sessionId, outboundPrompt)
+				.then((result) => {
+					// Clearing activeTurn when AGY finishes early lets Pi's returning toolResult
+					// flow cleanly into detached-result delivery on the same warm session.
+					cleanup();
+					if (currentSink) currentSink.onPromptDone(result, lastContextUsed);
+					else completedResult = result;
+				})
+				.catch((err: unknown) => {
+					const error = err instanceof Error ? err : new Error(String(err));
+					const aborted = cancelled || /\baborted\b/i.test(error.message);
+					cleanup();
+					if (currentSink) currentSink.onPromptError(error, aborted);
+					else completedError = { error, aborted };
+				});
+
+			await wait;
+		} catch (err) {
+			if (unownedEphemeral) {
+				this.ephemeralSessionIds.delete(unownedEphemeral.sessionId);
+				void unownedEphemeral.client.closeSession(unownedEphemeral.sessionId);
+			}
+			const error = err instanceof Error ? err : new Error(String(err));
+			const aborted = Boolean(options?.signal?.aborted) || /\baborted\b/i.test(error.message);
+			finishError(error, aborted);
+		} finally {
+			if (options?.signal && onAbort) {
+				options.signal.removeEventListener("abort", onAbort);
+			}
+		}
+	}
+}

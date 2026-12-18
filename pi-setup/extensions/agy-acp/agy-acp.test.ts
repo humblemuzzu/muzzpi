@@ -1,0 +1,1040 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { normalizeContext, type AssistantMessage, type Model, type Tool } from "@earendil-works/pi-ai";
+import { MCP_BRIDGE_NAME, POLL_TOOL_NAME, PiMcpBridge } from "./mcp-bridge";
+import {
+	AGY_API_ID,
+	AGY_PROVIDER_ID,
+	GEMINI_COMPACT_CEILING,
+	GEMINI_COMPACT_RESERVE_TOKENS,
+	GEMINI_CONTEXT_WINDOW,
+	SEED_MODELS,
+	buildThinkingLevelMap,
+	mapThinkingLevelToAcp,
+	parseAgyModelsOutput,
+	toProviderModels,
+} from "./models";
+import { AGY_AUTO_COMPACT_OVERRIDE, AcpClient, buildAgyChildEnv } from "./process";
+import {
+	buildEphemeralSystemAppend,
+	buildOptionBSystemAppend,
+	buildPriorContextHandoff,
+	extractDeduplicatedPiPrompt,
+	filterDuplicateSkills,
+	neutralizeSlashCommand,
+	scrubPolicyTriggers,
+	stripDuplicatePreambleSections,
+} from "./prompt";
+import { flattenConfigChoices, redactSecrets } from "./protocol";
+import { formatQuotaHudLabel, formatQuotaReport, parseAgyUsageJson } from "./quota";
+import { AcpRpc, AcpRpcError } from "./rpc";
+import { AgyAcpManager, applyAcpUsage, isInternalPiMcpCall } from "./session";
+
+const TEST_MODEL: Model<any> = {
+	id: "gemini-4-neon",
+	name: "Gemini 4 Neon (AGY ACP)",
+	api: AGY_API_ID,
+	provider: AGY_PROVIDER_ID,
+	baseUrl: "acp://agy",
+	reasoning: true,
+	input: ["text", "image"],
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	contextWindow: GEMINI_CONTEXT_WINDOW,
+	maxTokens: 65_536,
+};
+
+const SAMPLE_TOOLS: Tool[] = [
+	{
+		name: "read",
+		description: "Read a file",
+		parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } as any,
+	},
+	{
+		name: "codemode",
+		description: "Run batched JS",
+		parameters: { type: "object", properties: { code: { type: "string" } }, required: ["code"] } as any,
+	},
+];
+
+describe("protocol & models", () => {
+	test("compaction constants match AGY 75% ceiling (786,432)", () => {
+		expect(GEMINI_CONTEXT_WINDOW).toBe(1_048_576);
+		expect(GEMINI_COMPACT_CEILING).toBe(786_432);
+		expect(GEMINI_COMPACT_RESERVE_TOKENS).toBe(262_144);
+		expect(AGY_AUTO_COMPACT_OVERRIDE).toBe("75%");
+	});
+
+	test("buildAgyChildEnv sets 75% auto-compact default, telemetry/TUI flags off, and loopback NO_PROXY", () => {
+		const env = buildAgyChildEnv({ PATH: "/usr/bin" });
+		expect(env.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("75%");
+		expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+		expect(env.ANTIGRAVITY_SENTRY_SAMPLE_RATE).toBe("0");
+		expect(env.CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS).toBe("1");
+		expect(env.AGY_CLI_DISABLE_LATEX).toBe("1");
+		expect(env.AGY_CLI_GRAPHICS).toBe("off");
+		expect(env.AGY_CLI_OSC94).toBe("off");
+		expect(env.NO_PROXY).toContain("127.0.0.1");
+		expect(env.NO_PROXY).toContain("localhost");
+
+		const preserved = buildAgyChildEnv({ AGY_CLI_AUTO_COMPACT_OVERRIDE: "50%", NO_PROXY: "corp.local" });
+		expect(preserved.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("50%");
+		expect(preserved.NO_PROXY).toBe("corp.local,localhost,127.0.0.1,::1");
+	});
+
+	test("parseAgyModelsOutput strips spinner frames and groups efforts", () => {
+		const raw = [
+			"\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-neon-high            Gemini 4 Neon (High)",
+			"gemini-4-neon-xhigh           Gemini 4 Neon (XHigh)",
+			"gemini-4-neon-low             Gemini 4 Neon (Low)",
+			"gemini-pro-orchestrator-neon  Orchestrator (Neon)",
+		].join("\n");
+		const parsed = parseAgyModelsOutput(raw);
+		expect(parsed).toHaveLength(2);
+		expect(parsed[0]!.id).toBe("gemini-4-neon");
+		expect(parsed[0]!.name).toBe("Gemini 4 Neon");
+		expect(parsed[0]!.efforts).toEqual(["low", "high", "xhigh"]);
+		expect(parsed[1]!.id).toBe("gemini-pro-orchestrator-neon");
+		expect(parsed[1]!.efforts).toEqual([]);
+	});
+
+	test("thinking maps and fallbacks handle all Pi levels", () => {
+		const map = buildThinkingLevelMap(["low", "medium", "high", "xhigh"]);
+		expect(map).toEqual({
+			off: null,
+			minimal: null,
+			low: "low",
+			medium: "medium",
+			high: "high",
+			xhigh: "xhigh",
+			max: null,
+		});
+		expect(mapThinkingLevelToAcp("max", ["low", "medium", "high"])).toBe("high");
+		expect(mapThinkingLevelToAcp("xhigh", ["low", "medium", "high", "xhigh"])).toBe("xhigh");
+		expect(toProviderModels(SEED_MODELS)[0]!.id).toBe("gemini-4-neon");
+	});
+
+	test("redactSecrets masks bearer and Google tokens", () => {
+		expect(redactSecrets("Authorization: Bearer abcdef1234567890")).toBe("Authorization: Bearer [REDACTED]");
+		expect(redactSecrets("ya29.a0ARrdaM_secret_token")).toBe("[REDACTED]");
+		expect(redactSecrets("https://example.com?code=secret123&x=1")).toBe("https://example.com?code=[REDACTED]&x=1");
+	});
+
+	test("flattenConfigChoices flattens nested groups", () => {
+		const choices = flattenConfigChoices({
+			id: "model",
+			name: "Model",
+			type: "select",
+			currentValue: "a",
+			options: [
+				{ value: "a", name: "A" },
+				{ group: "g", name: "G", options: [{ value: "b", name: "B" }] },
+			],
+		});
+		expect(choices.map((c) => c.value)).toEqual(["a", "b"]);
+	});
+});
+
+describe("prompt & policy_guardian scrubbing", () => {
+	test("scrubPolicyTriggers removes exact 429 lines while keeping rules intact", () => {
+		const raw = [
+			"You are a coding assistant running inside pi, a coding agent harness.",
+			"Keep responses crisp.",
+			"- When asked about: extensions (docs/extensions.md, examples/extensions/)",
+			"- Always read cli .md files completely",
+		].join("\n");
+		const clean = scrubPolicyTriggers(raw);
+		expect(clean).toContain("running inside the pi coding agent harness");
+		expect(clean).not.toContain("running inside pi, a coding agent harness");
+		expect(clean).not.toContain("- When asked about: extensions (docs/");
+		expect(clean).toContain("Keep responses crisp.");
+		expect(clean).toContain("Always read cli .md files completely");
+	});
+
+	test("buildOptionBSystemAppend advertises bridged tools, tool mapping, codemode batching, and poll tool", () => {
+		const toolsWithAsk: Tool[] = [
+			...SAMPLE_TOOLS,
+			{ name: "ask", description: "Ask user", parameters: { type: "object", properties: {} } as any },
+			{ name: "chad", description: "Read-only worker", parameters: { type: "object", properties: {} } as any },
+		];
+		const append = buildOptionBSystemAppend("Custom house rule.", toolsWithAsk);
+		expect(append).toContain("ask, chad, codemode, read");
+		expect(append).toContain("read_file -> pi/read");
+		expect(append).toContain("ask_question -> pi/ask");
+		expect(append).toContain("invoke_subagent -> pi/chad");
+		expect(append).toContain("pi_poll_tool");
+		expect(append).toContain("batch them into one call to Pi's codemode tool");
+		expect(append).toContain("Custom house rule.");
+
+		const ephemeral = buildEphemeralSystemAppend("Summarize this.");
+		expect(ephemeral).toContain("Do not call any tools");
+		expect(ephemeral).not.toContain('MCP server named "pi"');
+		expect(ephemeral).toContain("Summarize this.");
+	});
+
+	test("neutralizeSlashCommand prefixes leading slash with zero-width space", () => {
+		expect(neutralizeSlashCommand("/compact")).toBe("\u200B/compact");
+		expect(neutralizeSlashCommand("normal prompt")).toBe("normal prompt");
+	});
+
+	test("buildPriorContextHandoff wraps prior turns cleanly", () => {
+		const messages: any[] = [
+			{ role: "user", content: "First question", timestamp: 1 },
+			{ role: "assistant", content: [{ type: "text", text: "First answer" }], timestamp: 2 },
+			{ role: "user", content: "Second question", timestamp: 3 },
+		];
+		const handoff = buildPriorContextHandoff(messages, 2);
+		expect(handoff).toContain("<pi_conversation_context>");
+		expect(handoff).toContain("[User]: First question");
+		expect(handoff).toContain("[Assistant]: First answer");
+		expect(handoff).not.toContain("Second question");
+	});
+});
+
+describe("quota parsing & HUD labels", () => {
+	test("parses agy usage --json and formats alert thresholds", () => {
+		const raw = JSON.stringify({
+			command: {
+				name: "usage",
+				data: {
+					groups: [
+						{
+							name: "Gemini Models",
+							buckets: [
+								{
+									id: "gemini-weekly",
+									name: "Weekly Limit Remaining",
+									window: "weekly",
+									remaining_fraction: 0.18,
+									reset_time: "2026-12-20T01:44:55Z",
+								},
+								{
+									id: "gemini-5h",
+									name: "Five Hour Limit Remaining",
+									window: "5h",
+									remaining_fraction: 0.87,
+									reset_time: "2026-12-18T07:20:05Z",
+								},
+							],
+						},
+						{
+							name: "Disabled Group",
+							buckets: [{ id: "x", name: "X", window: "weekly", remaining_fraction: 0, disabled: true }],
+						},
+					],
+				},
+			},
+		});
+		const now = Date.parse("2026-12-18T05:00:00Z");
+		const snap = parseAgyUsageJson(raw, now);
+		expect(snap).toBeDefined();
+		expect(snap!.groups).toHaveLength(1);
+		const label = formatQuotaHudLabel(snap!, now);
+		expect(label?.alert).toBe("warning");
+		expect(label?.text).toContain("5h 87%");
+		expect(label?.text).toContain("wk 18%");
+		expect(formatQuotaReport(snap!, now)).toContain("Gemini Models");
+	});
+});
+
+describe("AcpRpc stdio transport", () => {
+	test("handles request/response, inbound requests, notifications, and error codes", async () => {
+		const toClient = new PassThrough();
+		const fromClient = new PassThrough();
+		const sent: any[] = [];
+		fromClient.on("data", (chunk) => {
+			for (const line of chunk.toString("utf8").split("\n").filter(Boolean)) {
+				sent.push(JSON.parse(line));
+			}
+		});
+
+		const rpc = new AcpRpc(toClient, fromClient);
+		rpc.onRequest("session/request_permission", () => ({ outcome: { outcome: "selected", optionId: "allow" } }));
+		const updates: any[] = [];
+		rpc.onNotification("session/update", (p) => updates.push(p));
+
+		const reqPromise = rpc.request<{ ok: boolean }>("ping", { x: 1 });
+		await Bun.sleep(10);
+		expect(sent[0]).toEqual({ jsonrpc: "2.0", id: 1, method: "ping", params: { x: 1 } });
+
+		toClient.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: true } })}\n`);
+		expect(await reqPromise).toEqual({ ok: true });
+
+		toClient.write(`${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1" } })}\n`);
+		toClient.write(`${JSON.stringify({ jsonrpc: "2.0", id: 99, method: "session/request_permission", params: {} })}\n`);
+		toClient.write(`${JSON.stringify({ jsonrpc: "2.0", id: 100, method: "unknown/method", params: {} })}\n`);
+		await Bun.sleep(15);
+
+		expect(updates).toEqual([{ sessionId: "s1" }]);
+		expect(sent.find((m) => m.id === 99)?.result).toEqual({
+			outcome: { outcome: "selected", optionId: "allow" },
+		});
+		expect(sent.find((m) => m.id === 100)?.error?.code).toBe(-32601);
+
+		const authErrPromise = rpc.request("session/new", {});
+		await Bun.sleep(10);
+		const authId = sent[sent.length - 1].id;
+		toClient.write(
+			`${JSON.stringify({ jsonrpc: "2.0", id: authId, error: { code: -32000, message: "Authentication required" } })}\n`,
+		);
+		let caught: unknown;
+		try {
+			await authErrPromise;
+		} catch (e) {
+			caught = e;
+		}
+		expect(caught).toBeInstanceOf(AcpRpcError);
+		expect((caught as AcpRpcError).isAuthRequired).toBe(true);
+		rpc.close();
+	});
+});
+
+describe("PiMcpBridge per-route loopback HTTP server", () => {
+	let bridge: PiMcpBridge | undefined;
+
+	afterEach(async () => {
+		await bridge?.stop();
+		bridge = undefined;
+	});
+
+	test("isolates routes, enforces bearer auth, advertises alwaysLoad + readOnlyHint, supports SSE and escalation polling", async () => {
+		bridge = new PiMcpBridge({ escalateMs: 80, pollWaitMs: 500, keepaliveMs: 30 });
+		await bridge.start();
+		const route = bridge.createRoute(SAMPLE_TOOLS);
+		const serverSpec = route.toAcpMcpServer()!;
+		const authHeader = serverSpec.headers[0]!.value;
+
+		const missingRoute = await fetch(`${bridge.baseUrl}/mcp/deadbeef`, {
+			method: "POST",
+			headers: { Authorization: authHeader },
+			body: "{}",
+		});
+		expect(missingRoute.status).toBe(404);
+
+		const unauth = await fetch(serverSpec.url, { method: "POST", body: "{}" });
+		expect(unauth.status).toBe(401);
+
+		const listRes = await fetch(serverSpec.url, {
+			method: "POST",
+			headers: { Authorization: authHeader, "Content-Type": "application/json" },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+		});
+		const listJson = (await listRes.json()) as any;
+		const tools = listJson.result.tools as any[];
+		expect(tools.map((t) => t.name)).toEqual(["codemode", "read", POLL_TOOL_NAME]);
+		expect(tools[0]._meta).toEqual({ "antigravity/alwaysLoad": true });
+		expect(tools[1].annotations).toEqual({ readOnlyHint: true, destructiveHint: false });
+
+		let receivedCallId = "";
+		route.setCallHandler((call) => {
+			receivedCallId = call.id;
+		});
+
+		const slowRes = await fetch(serverSpec.url, {
+			method: "POST",
+			headers: { Authorization: authHeader, "Content-Type": "application/json" },
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 2,
+				method: "tools/call",
+				params: { name: "codemode", arguments: { code: "return 42" } },
+			}),
+		});
+		const slowJson = (await slowRes.json()) as any;
+		expect(slowJson.result.content[0].text).toContain("STILL RUNNING");
+		expect(slowJson.result.content[0].text).toContain(receivedCallId);
+
+		setTimeout(() => {
+			route.resolveCall(receivedCallId, { content: [{ type: "text", text: "result: 42" }] });
+		}, 55);
+
+		const pollRes = await fetch(serverSpec.url, {
+			method: "POST",
+			headers: {
+				Authorization: authHeader,
+				"Content-Type": "application/json",
+				Accept: "text/event-stream",
+			},
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 3,
+				method: "tools/call",
+				params: {
+					name: POLL_TOOL_NAME,
+					arguments: { callId: receivedCallId },
+					_meta: { progressToken: "pt-1" },
+				},
+			}),
+		});
+		const sseBody = await pollRes.text();
+		expect(sseBody).toContain("notifications/progress");
+		expect(sseBody).toContain("result: 42");
+
+		// Fast SSE call resolves before keepaliveMs and emits zero progress frames.
+		route.setCallHandler((call) => {
+			route.resolveCall(call.id, { content: [{ type: "text", text: "instant" }] });
+		});
+		const fastSseRes = await fetch(serverSpec.url, {
+			method: "POST",
+			headers: {
+				Authorization: authHeader,
+				"Content-Type": "application/json",
+				Accept: "text/event-stream",
+			},
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 4,
+				method: "tools/call",
+				params: {
+					name: "read",
+					arguments: { path: "a.ts" },
+					_meta: { progressToken: "pt-fast" },
+				},
+			}),
+		});
+		const fastSseBody = await fastSseRes.text();
+		expect(fastSseBody).not.toContain("notifications/progress");
+		expect(fastSseBody).toContain("instant");
+	});
+});
+
+describe("AgyAcpManager end-to-end with fake ACP subprocess", () => {
+	let tmpDir: string | undefined;
+	let manager: AgyAcpManager | undefined;
+
+	afterEach(async () => {
+		await manager?.shutdown();
+		manager = undefined;
+		if (tmpDir) {
+			rmSync(tmpDir, { recursive: true, force: true });
+			tmpDir = undefined;
+		}
+	});
+
+	function writeFakeAcp(dir: string): string {
+		const fakeAcp = join(dir, "fake-acp.mjs");
+		writeFileSync(
+			fakeAcp,
+			`
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+let mcpServer = null;
+let promptIndex = 0;
+let lastSystemAppend = null;
+let cancelled = false;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  const { id, method, params } = msg;
+  if (method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: "Fake AGY ACP", version: "1.6.0-test" },
+        agentCapabilities: {
+          mcpCapabilities: { http: true },
+          promptCapabilities: { image: true },
+          sessionCapabilities: { resume: {}, close: {} },
+          _meta: { antigravity: { systemPrompt: { append: true }, tier: true } },
+        },
+      },
+    });
+    return;
+  }
+  if (method === "session/new") {
+    mcpServer = (params.mcpServers || [])[0] || null;
+    lastSystemAppend = params._meta?.antigravity?.systemPrompt?.append || null;
+    send({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        sessionId: "sess-1",
+        configOptions: [
+          { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] },
+          { id: "thought_level", name: "Thinking", category: "thought_level", type: "select", currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
+        ],
+        _meta: { antigravity: { tier: { name: "Google AI Ultra" } } },
+      },
+    });
+    return;
+  }
+  if (method === "session/resume") {
+    mcpServer = (params.mcpServers || [])[0] || null;
+    send({ jsonrpc: "2.0", id, result: { sessionId: params.sessionId } });
+    return;
+  }
+  if (method === "session/set_config_option" || method === "session/close") {
+    send({ jsonrpc: "2.0", id, result: {} });
+    return;
+  }
+  if (method === "session/cancel") {
+    cancelled = true;
+    return;
+  }
+  if (method === "session/prompt") {
+    promptIndex += 1;
+    cancelled = false;
+    const promptText = (params.prompt || []).map((b) => b.text || "").join("\\n---\\n");
+    if (promptText.includes("TRIGGER_QUOTA")) {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Usage Limit Reached. You have reached your current quota for this period." } } } });
+      send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } } });
+      return;
+    }
+    if (promptText.includes("TRIGGER_ABORT")) {
+      await new Promise((r) => setTimeout(r, 400));
+      send({ jsonrpc: "2.0", id, result: { stopReason: cancelled ? "cancelled" : "end_turn" } });
+      return;
+    }
+    if (promptIndex === 1 && mcpServer) {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "planning" } } } });
+      const res = await fetch(mcpServer.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: mcpServer.headers[0].value },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "codemode", arguments: { code: "return 7 * 6" } } }),
+      });
+      const toolReply = await res.json();
+      const outText = toolReply.result.content[0].text;
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Answer is " + outText + " (append=" + Boolean(lastSystemAppend) + ")" } } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "usage_update", used: 12345, size: 1048576 } } });
+      send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 1000, outputTokens: 200, cachedReadTokens: 25000, thoughtTokens: 50, totalTokens: 26200 } } });
+      return;
+    }
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Echo(" + promptIndex + "):" + promptText } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "usage_update", used: 14000, size: 1048576 } } });
+    send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 200, outputTokens: 50, cachedReadTokens: 12000, thoughtTokens: 10, totalTokens: 12250 } } });
+  }
+});
+`,
+		);
+		return fakeAcp;
+	}
+
+	test("runs Option B tool round-trip, queued user turns, intervening non-AGY turns, detached tool results, quota refusal, and abort", async () => {
+		tmpDir = mkdtempSync(join(tmpdir(), "agy-acp-test-"));
+		const fakeAcp = writeFakeAcp(tmpDir);
+		let payloadCalls = 0;
+
+		manager = new AgyAcpManager({
+			clientFactory: (opts) => new AcpClient({ ...opts, binary: process.execPath, args: [fakeAcp] }),
+		});
+
+		const sysPrompt = "House rule: be crisp.\n- When asked about: extensions (docs/extensions.md)";
+		const turn1Ctx = normalizeContext({
+			systemPrompt: sysPrompt,
+			tools: SAMPLE_TOOLS,
+			messages: [{ role: "user", content: "Compute 7*6", timestamp: 1 }],
+		});
+
+		const step1 = await manager
+			.streamSimple(TEST_MODEL, turn1Ctx, {
+				sessionId: "pi-sess-1",
+				reasoning: "high",
+				onPayload: () => {
+					payloadCalls += 1;
+					return undefined;
+				},
+			})
+			.result();
+		expect(payloadCalls).toBe(1);
+		expect(step1.stopReason).toBe("toolUse");
+		const toolCall = step1.content.find((b) => b.type === "toolCall") as any;
+		expect(toolCall.name).toBe("codemode");
+
+		const toolRes1: any = {
+			role: "toolResult",
+			toolCallId: toolCall.id,
+			toolName: "codemode",
+			content: [{ type: "text", text: "42" }],
+			isError: false,
+			timestamp: 2,
+		};
+		const step2Ctx = normalizeContext({
+			systemPrompt: sysPrompt,
+			tools: SAMPLE_TOOLS,
+			messages: [{ role: "user", content: "Compute 7*6", timestamp: 1 }, step1, toolRes1],
+		});
+		const step2 = await manager.streamSimple(TEST_MODEL, step2Ctx, { sessionId: "pi-sess-1", reasoning: "high" }).result();
+		expect(step2.stopReason).toBe("stop");
+		expect((step2.content.find((b) => b.type === "text") as any).text).toBe("Answer is 42 (append=true)");
+		expect(step2.usage.totalTokens).toBe(12345);
+
+		// Turn 2: intervening DeepSeek turn + TWO queued user messages stay on the same warm session.
+		const dsAssistant: any = {
+			role: "assistant",
+			provider: "deepseek",
+			model: "deepseek-flash",
+			api: "openai-completions",
+			content: [{ type: "text", text: "DeepSeek checked foo.ts" }],
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			stopReason: "stop",
+			timestamp: 4,
+		};
+		const turn2Messages: any[] = [
+			{ role: "user", content: "Compute 7*6", timestamp: 1 },
+			step1,
+			toolRes1,
+			step2,
+			{ role: "user", content: "Ask DeepSeek", timestamp: 3 },
+			dsAssistant,
+			{ role: "user", content: "Queued A", timestamp: 5 },
+			{ role: "user", content: "Queued B", timestamp: 6 },
+		];
+		const turn2 = await manager
+			.streamSimple(TEST_MODEL, normalizeContext({ systemPrompt: sysPrompt, tools: SAMPLE_TOOLS, messages: turn2Messages }), {
+				sessionId: "pi-sess-1",
+				reasoning: "high",
+			})
+			.result();
+		expect(turn2.stopReason).toBe("stop");
+		const t2Text = (turn2.content.find((b) => b.type === "text") as any).text;
+		expect(t2Text).toContain("<pi_context_since_last_turn>");
+		expect(t2Text).toContain("DeepSeek checked foo.ts");
+		expect(t2Text).toContain("Queued A");
+		expect(t2Text).toContain("Queued B");
+
+		// Detached late toolResult delivery on warm session.
+		const detachedMessages: any[] = [
+			...turn2Messages,
+			turn2,
+			{
+				role: "toolResult",
+				toolCallId: "late_99",
+				toolName: "bash",
+				content: [{ type: "text", text: "build passed" }],
+				isError: false,
+				timestamp: 7,
+			},
+		];
+		const turn3 = await manager
+			.streamSimple(TEST_MODEL, normalizeContext({ systemPrompt: sysPrompt, tools: SAMPLE_TOOLS, messages: detachedMessages }), {
+				sessionId: "pi-sess-1",
+				reasoning: "high",
+			})
+			.result();
+		expect(turn3.stopReason).toBe("stop");
+		expect((turn3.content.find((b) => b.type === "text") as any).text).toContain("build passed");
+
+		// Plain-text quota exhaustion converts to error stopReason.
+		const quotaTurn = await manager
+			.streamSimple(
+				TEST_MODEL,
+				normalizeContext({ systemPrompt: sysPrompt, tools: [], messages: [{ role: "user", content: "TRIGGER_QUOTA", timestamp: 8 }] }),
+				{ cacheRetention: "none" },
+			)
+			.result();
+		expect(quotaTurn.stopReason).toBe("error");
+		expect(quotaTurn.errorMessage).toContain("Antigravity quota exceeded");
+
+		// Abort signal cancels turn cleanly.
+		const ac = new AbortController();
+		setTimeout(() => ac.abort(), 30);
+		const abortTurn = await manager
+			.streamSimple(
+				TEST_MODEL,
+				normalizeContext({ systemPrompt: sysPrompt, tools: [], messages: [{ role: "user", content: "TRIGGER_ABORT", timestamp: 9 }] }),
+				{ cacheRetention: "none", signal: ac.signal },
+			)
+			.result();
+		expect(abortTurn.stopReason).toBe("aborted");
+	});
+
+	test("isInternalPiMcpCall identifies pi MCP calls and ignores native tools", () => {
+		expect(isInternalPiMcpCall({ name: `mcp_${MCP_BRIDGE_NAME}_codemode` })).toBe(true);
+		expect(isInternalPiMcpCall({ name: "call_mcp_tool", rawInput: { ServerName: MCP_BRIDGE_NAME } })).toBe(true);
+		expect(isInternalPiMcpCall({ name: "read_file", rawInput: { Path: "/tmp/mcp/pi/codemode.json" } })).toBe(true);
+		expect(isInternalPiMcpCall({ name: "run_command", rawInput: { CommandLine: "ls" } })).toBe(false);
+	});
+
+	test("applyAcpUsage keeps single-step occupancy in totalTokens", () => {
+		const msg: AssistantMessage = {
+			role: "assistant",
+			content: [],
+			api: AGY_API_ID,
+			provider: AGY_PROVIDER_ID,
+			model: "gemini-4-neon",
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			stopReason: "stop",
+			timestamp: 0,
+		};
+		applyAcpUsage(
+			msg,
+			{ inputTokens: 5000, outputTokens: 1000, cachedReadTokens: 400000, thoughtTokens: 300, totalTokens: 406000 },
+			150000,
+		);
+		expect(msg.usage.totalTokens).toBe(150000);
+		expect(msg.usage.output).toBe(1000);
+		expect(msg.usage.reasoning).toBe(300);
+	});
+
+	test("AcpRpc decodes multi-byte UTF-8 split across chunk boundaries", async () => {
+		const fromAgent = new PassThrough();
+		const toAgent = new PassThrough();
+		const rpc = new AcpRpc(fromAgent, toAgent);
+		const received: string[] = [];
+		rpc.onNotification("session/update", (p: any) => received.push(p.text));
+
+		const payload = Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { text: "▸ — 🎉" } })}\n`, "utf8");
+		const emojiIdx = payload.indexOf(Buffer.from("🎉", "utf8"));
+		// Split right inside the 4-byte UTF-8 sequence.
+		fromAgent.write(payload.subarray(0, emojiIdx + 2));
+		fromAgent.write(payload.subarray(emojiIdx + 2));
+		await new Promise((r) => setTimeout(r, 10));
+
+		expect(received).toEqual(["▸ — 🎉"]);
+		rpc.close();
+	});
+
+	test("PiMcpBridge deduplicates concurrent start() calls and tags real muzzpi read-only tools", async () => {
+		const bridge = new PiMcpBridge();
+		const [url1, url2] = await Promise.all([bridge.start(), bridge.start()]);
+		expect(url1).toBe(url2);
+
+		const route = bridge.createRoute([
+			{ name: "chad", description: "Read-only worker", parameters: { type: "object", properties: {} } as any },
+			{ name: "ask", description: "Ask user", parameters: { type: "object", properties: {} } as any },
+			{ name: "edit", description: "Edit file", parameters: { type: "object", properties: {} } as any },
+			{ name: "create_goal", description: "Create goal", parameters: { type: "object", properties: {} } as any },
+			{ name: "read_github", description: "Read GitHub", parameters: { type: "object", properties: {} } as any },
+			{ name: "oracle", description: "Advisor", parameters: { type: "object", properties: {} } as any },
+			{ name: "x_search", description: "X search", parameters: { type: "object", properties: {} } as any },
+		]);
+		const server = route.toAcpMcpServer()!;
+		const resp = await fetch(server.url, {
+			method: "POST",
+			headers: { "content-type": "application/json", authorization: server.headers[0]!.value },
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+		});
+		const json = (await resp.json()) as any;
+		const byName = new Map(json.result.tools.map((t: any) => [t.name, t]));
+		expect((byName.get("chad") as any).annotations?.readOnlyHint).toBe(true);
+		expect((byName.get("ask") as any).annotations?.readOnlyHint).toBe(true);
+		expect((byName.get("edit") as any).annotations).toBeUndefined();
+		expect((byName.get("chad") as any)._meta?.["antigravity/alwaysLoad"]).toBe(true);
+		expect((byName.get("edit") as any)._meta?.["antigravity/alwaysLoad"]).toBe(true);
+		expect((byName.get("create_goal") as any)._meta).toBeUndefined();
+		expect((byName.get("read_github") as any)._meta).toBeUndefined();
+		expect((byName.get("oracle") as any)._meta).toBeUndefined();
+		expect((byName.get("x_search") as any)._meta).toBeUndefined();
+		await bridge.stop();
+	});
+
+	test("extractDeduplicatedPiPrompt strips duplicate rules, AGENTS.md, docs, and skills while keeping Pi-only sections", () => {
+		const preamble = [
+			"# Coding agent\nSession info",
+			"# How to act\nDuplicate global rule",
+			"# Tool use\nSub-agent models list",
+			"# Communication\nDuplicate comm rule",
+			"# AGENTS.md\n## pi Notes\nPi specific note",
+		].join("\n\n");
+		const stripped = stripDuplicatePreambleSections(
+			preamble,
+			new Set(["how to act", "tool use", "communication", "agents.md"]),
+		);
+		expect(stripped).toContain("Session info");
+		expect(stripped).toContain("Sub-agent models list");
+		expect(stripped).toContain("Pi specific note");
+		expect(stripped).not.toContain("Duplicate global rule");
+		expect(stripped).not.toContain("Duplicate comm rule");
+
+		const skills = "<available_skills>\n<skill><name>boat</name><description>dup</description></skill>\n<skill><name>mac-apps</name><description>unique</description></skill>\n</available_skills>";
+		const filteredSkills = filterDuplicateSkills(skills, new Set(["boat"]));
+		expect(filteredSkills).not.toContain("<name>boat</name>");
+		expect(filteredSkills).toContain("<name>mac-apps</name>");
+
+		const sysMsg: any = {
+			role: "system",
+			sections: {
+				preamble,
+				project_context: "# AGENTS.md\nHuge 57KB file",
+				skills,
+				docs: "Pi CLI docs",
+				rules: "Pi rules.amp.md",
+				psst: "Secrets list",
+			},
+		};
+		const deduped = extractDeduplicatedPiPrompt([sysMsg], undefined, "/tmp/nonexistent", {
+			agyHeadings: new Set(["how to act", "communication"]),
+			agySkills: new Set(["boat"]),
+			hasProjectAgentsMd: true,
+		})!;
+		expect(deduped).toContain("Pi rules.amp.md");
+		expect(deduped).toContain("Secrets list");
+		expect(deduped).toContain("mac-apps");
+		expect(deduped).toContain("already loaded by AGY");
+		expect(deduped).not.toContain("Huge 57KB file");
+		expect(deduped).not.toContain("Pi CLI docs");
+		expect(deduped).not.toContain("Duplicate global rule");
+	});
+
+	test("concurrent ephemeral call does not cancel a parked main turn, mid-turn steer flows cleanly, and cancelActiveTurn clears early stops", async () => {
+		tmpDir = mkdtempSync(join(tmpdir(), "agy-acp-steer-"));
+		const fakeAgent = join(tmpDir, "fake-agent.mjs");
+		writeFileSync(
+			fakeAgent,
+			`
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const mcpBySession = new Map();
+let seq = 1;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: "fake-agy", version: "1.6.0" },
+        agentCapabilities: {
+          mcpCapabilities: { http: true },
+          _meta: { antigravity: { systemPrompt: { append: true } } },
+        },
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/new") {
+    const sid = "s-" + seq++;
+    const mcp = msg.params?.mcpServers?.[0];
+    if (mcp) mcpBySession.set(sid, mcp);
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: sid,
+        configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] }],
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/close") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    const text = (msg.params.prompt || []).filter((b) => b.type === "text").map((b) => b.text).join("\\n");
+    const mcp = mcpBySession.get(sid);
+    if (!mcp) {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ephemeral-title" } } } });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+    const headers = { "content-type": "application/json" };
+    for (const h of mcp.headers || []) headers[h.name] = h.value;
+    const r = await fetch(mcp.url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "read", arguments: { path: "a.ts" } } }),
+    });
+    const j = await r.json();
+    const outText = (j.result?.content || []).map((c) => c.text).join(" | ");
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "GOT:" + outText } } } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+		);
+
+		manager = new AgyAcpManager({
+			clientFactory: (opts) => new AcpClient({ ...opts, binary: process.execPath, args: [fakeAgent] }),
+		});
+
+		// Step 1: Main turn parks waiting for Pi's read tool.
+		const step1 = await manager
+			.streamSimple(
+				TEST_MODEL,
+				normalizeContext({ systemPrompt: "Main", tools: SAMPLE_TOOLS, messages: [{ role: "user", content: "Read a.ts", timestamp: 1 }] }),
+				{ sessionId: "main-1" },
+			)
+			.result();
+		expect(step1.stopReason).toBe("toolUse");
+		const toolCall = step1.content.find((b) => b.type === "toolCall") as any;
+
+		// Concurrent ephemeral call (like session-name.ts) runs while main-1 is parked!
+		const eph = await manager
+			.streamSimple(
+				TEST_MODEL,
+				normalizeContext({ systemPrompt: "Name session", tools: [], messages: [{ role: "user", content: "Title?", timestamp: 2 }] }),
+				{ cacheRetention: "none" },
+			)
+			.result();
+		expect(eph.stopReason).toBe("stop");
+		expect((eph.content.find((b) => b.type === "text") as any).text).toBe("ephemeral-title");
+
+		// Step 2: Pi returns toolResult PLUS a mid-turn user steer message!
+		const toolRes: any = {
+			role: "toolResult",
+			toolCallId: toolCall.id,
+			toolName: "read",
+			content: [{ type: "text", text: "file-body" }],
+			isError: false,
+			timestamp: 3,
+		};
+		const step2 = await manager
+			.streamSimple(
+				TEST_MODEL,
+				normalizeContext({
+					systemPrompt: "Main",
+					tools: SAMPLE_TOOLS,
+					messages: [
+						{ role: "user", content: "Read a.ts", timestamp: 1 },
+						step1,
+						toolRes,
+						{ role: "user", content: "Also check b.ts!", timestamp: 4 },
+					],
+				}),
+				{ sessionId: "main-1" },
+			)
+			.result();
+		expect(step2.stopReason).toBe("stop");
+		const reply = (step2.content.find((b) => b.type === "text") as any).text;
+		expect(reply).toContain("file-body");
+		expect(reply).toContain("<pi_user_steer>");
+		expect(reply).toContain("Also check b.ts!");
+
+		// Early agent_end stop (e.g. dismissed ask) cancels a parked turn cleanly without leaking.
+		const earlyStop = await manager
+			.streamSimple(
+				TEST_MODEL,
+				normalizeContext({ systemPrompt: "Main", tools: SAMPLE_TOOLS, messages: [{ role: "user", content: "Read again", timestamp: 5 }] }),
+				{ sessionId: "main-2" },
+			)
+			.result();
+		expect(earlyStop.stopReason).toBe("toolUse");
+		manager.cancelActiveTurn("main-2", "Pi agent turn ended");
+		expect(manager.getSnapshot("main-2").alive).toBe(true);
+	});
+
+	test("persisted binding restores and calls session/resume with a fresh MCP route after restart", async () => {
+		tmpDir = mkdtempSync(join(tmpdir(), "agy-acp-resume-"));
+		const fakeAgent = join(tmpDir, "fake-resume.mjs");
+		writeFileSync(
+			fakeAgent,
+			`
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: "fake-agy", version: "1.6.0" },
+        agentCapabilities: {
+          mcpCapabilities: { http: true },
+          sessionCapabilities: { resume: {} },
+          _meta: { antigravity: { systemPrompt: { append: true } } },
+        },
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/new") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: "persisted-acp-1",
+        configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] }],
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/resume") {
+    const hasMcp = Array.isArray(msg.params?.mcpServers) && msg.params.mcpServers.length === 1;
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: msg.params.sessionId,
+        configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] }],
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "resumed_mcp=" + hasMcp } } },
+    });
+    return;
+  }
+  if (msg.method === "session/close") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    const text = (msg.params.prompt || []).filter((b) => b.type === "text").map((b) => b.text).join(" ");
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "sid=" + sid + " text=" + text } } } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+		);
+
+		let savedRecord: any;
+		const m1 = new AgyAcpManager({
+			clientFactory: (opts) => new AcpClient({ ...opts, binary: process.execPath, args: [fakeAgent] }),
+			onBindingSaved: (rec) => {
+				savedRecord = rec;
+			},
+		});
+		const turn1 = await m1
+			.streamSimple(
+				TEST_MODEL,
+				normalizeContext({ systemPrompt: "Sys", tools: SAMPLE_TOOLS, messages: [{ role: "user", content: "Turn 1", timestamp: 1 }] }),
+				{ sessionId: "pi-resume-1" },
+			)
+			.result();
+		expect(turn1.stopReason).toBe("stop");
+		expect(savedRecord?.acpSessionId).toBe("persisted-acp-1");
+		expect(savedRecord?.syncedCount).toBe(2);
+		await m1.shutdown();
+
+		// Brand-new manager (simulating Pi restart + /resume) restores binding and resumes on AGY!
+		manager = new AgyAcpManager({
+			clientFactory: (opts) => new AcpClient({ ...opts, binary: process.execPath, args: [fakeAgent] }),
+		});
+		manager.restoreBinding(savedRecord);
+		const turn2 = await manager
+			.streamSimple(
+				TEST_MODEL,
+				normalizeContext({
+					systemPrompt: "Sys",
+					tools: SAMPLE_TOOLS,
+					messages: [{ role: "user", content: "Turn 1", timestamp: 1 }, turn1, { role: "user", content: "Turn 2", timestamp: 2 }],
+				}),
+				{ sessionId: "pi-resume-1" },
+			)
+			.result();
+		expect(turn2.stopReason).toBe("stop");
+		const t2Text = (turn2.content.find((b) => b.type === "text") as any).text;
+		expect(t2Text).toBe("sid=persisted-acp-1 text=Turn 2");
+	});
+
+	test("prewarm boots bridge and client once and closes its warmup session cleanly", async () => {
+		tmpDir = mkdtempSync(join(tmpdir(), "agy-acp-prewarm-"));
+		const fakeAgent = writeFakeAcp(tmpDir);
+		manager = new AgyAcpManager({
+			clientFactory: (opts) => new AcpClient({ ...opts, binary: process.execPath, args: [fakeAgent] }),
+		});
+		await Promise.all([manager.prewarm(tmpDir), manager.prewarm(tmpDir)]);
+		expect(manager.bridge.isRunning).toBe(true);
+		expect(manager.getSnapshot().alive).toBe(true);
+		expect(manager.getSnapshot().sessionId).toBeUndefined();
+	});
+});

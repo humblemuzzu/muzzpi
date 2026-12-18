@@ -59,12 +59,13 @@ pi CLI (v1.10.0) — @earendil-works/pi-coding-agent
   ├─ anthropic + anthropic-sub.ts     → Claude Max OAuth (/login)
   ├─ xai, openai-codex, kimi-coding   → /login (auth.json)
   ├─ openrouter                       → /login (auth.json)
-  ├─ deepseek                         → DEEPSEEK_API_KEY in ~/.zshrc  [DEFAULT]
+  ├─ antigravity (agy-acp)            → official `agy acp` (Ultra quota) [DEFAULT]
+  ├─ deepseek                         → DEEPSEEK_API_KEY in ~/.zshrc
   ├─ river                            → RIVER_API_KEY in ~/.zshrc
   └─ ollama                           → the Ollama app via /local
 ```
 
-Default: `deepseek` / `deepseek-flash`, thinking `high` (every sub-agent defaults to it too), theme gruvbox,
+Default: `antigravity` / `gemini-4-neon`, thinking `high` (sub-agents default to `deepseek/deepseek-flash` in `agent-models.json`), theme gruvbox,
 `cacheWarming: "off"` (`prompt-cache` owns warming), `tuiMode: "fullscreen"`,
 `quietStartup: "header"` (`"regular"` restores normal scrollback), `markdown.mermaid: "final"`
 (`"streaming"` lexes the whole reply again every frame).
@@ -270,6 +271,7 @@ holds other installers' TypeScript, leave it: `herdr-agent-state.ts` (herdr),
 | `deepseek-peak/` | `/deepseek` + peak/off-peak clock in the editor border; the label shows only while DeepSeek is in use (main model or a live sub-agent). Chinese public holidays are off-peak: `CHINA_HOLIDAYS` (in Broski's stats core, re-exported by `peak.ts`) needs each November's State Council notice |
 | `agents-ui/` | the background agents on screen: a dock under the editor (one grey line; `/agents dock line\|full\|off`), `↓` to manage, `/agents` / Ctrl+Shift+A list, full-screen view per agent. Parent-only; see Sub-agents |
 | `local-model.ts` | `/local` loads an `ollama` model and switches to it; bare system prompt for `ollama` and `llama.cpp` |
+| `agy-acp/` | safe-mode `antigravity/*` provider over unmodified `agy acp` (no `--agent` strip, no token access), Option B loopback HTTP MCP bridge for Pi tools (`alwaysLoad` + SSE keepalives + 120s poll escalation), `75%` (786k) compaction ceiling, and `agy usage --json` HUD label |
 | `guardrails/` | comment gate on `edit` / `write` |
 | `you-should-know/` | `/ysk` side agent on deepseek-flash. **Off until `/ysk on`**; costs per check |
 | `ideas/` | `/idea <text>` parks an idea per project, `pi:` in front (or any idea in the repo holding `pi-setup/extensions/ideas`) files it under the harness; `/idea` lists. `<agent dir>/ideas/*.jsonl` is append-only user data, never rewritten; the `.md` views are regenerated. `cli.js` is herdr's ⌘I popup. Parent only |

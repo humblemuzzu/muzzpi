@@ -1,4 +1,11 @@
 {
+  "antigravity": [
+    "antigravity/gemini-4-neon",
+    "antigravity/gemini-4-carbon",
+    "antigravity/gemini-4-hydrogen",
+    "antigravity/gemini-pro-orchestrator-neon",
+    "antigravity/gemini-pro-orchestrator"
+  ],
   "opencode": [
     "opencode-go/deepseek-v4.1-flash",
     "opencode-go/beam-contributor",
