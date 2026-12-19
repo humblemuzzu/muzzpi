@@ -212,10 +212,11 @@ export default function nexusExtension(pi: ExtensionAPI) {
 		}
 	};
 
-	const paintBadge = (ctx: ExtensionContext) => {
+	const paintBadge = (ctx: ExtensionContext, model = ctx.model) => {
 		if (!ctx.hasUI) return;
 		try {
-			ctx.ui.setStatus(ULTRAFAST_STATUS_KEY, ultraFastBadge(badgeParts(boost, Date.now())));
+			const text = model?.provider === PROVIDER_ID ? ultraFastBadge(badgeParts(boost, Date.now())) : undefined;
+			ctx.ui.setStatus(ULTRAFAST_STATUS_KEY, text);
 		} catch {
 			/* the session was replaced */
 		}
@@ -282,11 +283,14 @@ export default function nexusExtension(pi: ExtensionAPI) {
 	pi.on("model_select", (event, ctx) => {
 		lastTps = undefined;
 		requestStartedAt = undefined;
-		refresh(ctx, event.model ?? ctx.model);
+		const model = event.model ?? ctx.model;
+		refresh(ctx, model);
+		paintBadge(ctx, model);
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
 		refresh(ctx);
+		paintBadge(ctx);
 	});
 
 	pi.on("before_provider_request", (_event, ctx) => {

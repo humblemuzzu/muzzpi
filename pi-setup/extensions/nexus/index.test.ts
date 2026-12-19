@@ -68,7 +68,7 @@ const assistant = (fields: Record<string, unknown> = {}) => ({
 	...fields,
 });
 
-function load(fields: { branch?: unknown[]; model?: { provider: string; id: string }; hasUI?: boolean; mode?: string } = {}) {
+function load(fields: { branch?: unknown[]; model?: { provider: string; id: string }; hasUI?: boolean; mode?: string; apiKey?: string } = {}) {
 	let command: any;
 	const commands = new Map<string, any>();
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
@@ -96,6 +96,9 @@ function load(fields: { branch?: unknown[]; model?: { provider: string; id: stri
 			getProviderAuthStatus: () => ({ configured: true, source: "stored" }),
 			find: (provider: string, id: string) => (provider === "fireworks" && id === "auto" ? { provider, id } : undefined),
 			refresh: async () => ({ aborted: false, errors: new Map() }),
+			...(fields.apiKey
+				? { getApiKeyForProvider: async (provider: string) => (provider === "fireworks" ? fields.apiKey : undefined) }
+				: {}),
 		},
 		ui: {
 			notify: (text: string, level?: string) => notes.push([text, level]),
@@ -217,7 +220,46 @@ describe("Nexus footer and headers", () => {
 		ext.setModel({ provider: "deepseek", id: "deepseek-flash" });
 		ext.emit("model_select", { model: { provider: "deepseek", id: "deepseek-flash" } });
 		await ext.emit("message_end", { message: { role: "assistant", provider: "deepseek", model: "deepseek-flash", stopReason: "stop" } });
-		expect(ext.statuses.at(-1)).toEqual(["nexus-auto", undefined]);
+		expect(ext.statuses.filter(([key]) => key === "nexus-auto").at(-1)).toEqual(["nexus-auto", undefined]);
+	});
+
+	test("the Ultra-fast badge shows only while the Fireworks provider is in use", async () => {
+		const realFetch = globalThis.fetch;
+		const now = Date.now();
+		globalThis.fetch = (async (url: string | URL | Request) => {
+			if (String(url).endsWith("/verifyApiKey")) {
+				return new Response("", { status: 200, headers: { "x-fireworks-account-id": "accounts/acct-1" } });
+			}
+			return new Response(
+				JSON.stringify({
+					featureAvailable: true,
+					readTime: new Date(now).toISOString(),
+					activeWindow: {
+						startTime: new Date(now - 1_000).toISOString(),
+						endTime: new Date(now + 3_600_000).toISOString(),
+					},
+				}),
+				{ status: 200 },
+			);
+		}) as typeof fetch;
+		const ext = load({ apiKey: "fw_test_key" });
+		const badge = () => ext.statuses.filter(([key]) => key === "nexus-ultrafast").at(-1);
+		try {
+			await ext.emit("session_start");
+			for (let i = 0; i < 50 && !badge()?.[1]; i++) await Bun.sleep(10);
+			expect(badge()?.[1]).toBe("ϟ Ultra-fast 100%, 1h 00m left");
+
+			ext.setModel({ provider: "deepseek", id: "deepseek-flash" });
+			ext.emit("model_select", { model: { provider: "deepseek", id: "deepseek-flash" } });
+			expect(badge()).toEqual(["nexus-ultrafast", undefined]);
+
+			ext.setModel({ provider: "fireworks", id: "auto" });
+			ext.emit("model_select", { model: { provider: "fireworks", id: "auto" } });
+			expect(badge()?.[1]).toBe("ϟ Ultra-fast 100%, 1h 00m left");
+		} finally {
+			ext.emit("session_shutdown");
+			globalThis.fetch = realFetch;
+		}
 	});
 
 	test("saved provider keys become headers for Fireworks requests, never overriding set ones", () => {

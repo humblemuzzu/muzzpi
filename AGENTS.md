@@ -67,7 +67,9 @@ has no `minimal`) and sends `low`..`max`. Account-only direct ids pi's catalog l
 `/nexus connect` copies `nexus key export --stored-only` into
 `auth.json` (`fireworks`, `managedBy: muzzpi-nexus`); `session_start` refreshes that entry when the CLI holds a
 newer key. Pro/Team allow only `auto` (a direct open-model ID is a 403); `model-scopes.json`'s `fireworks`
-tab lists the direct aliases. Keys saved by `nexus auto` are sent as `x-anthropic-api-key`/`x-openai-api-key`
+tab lists the direct aliases. The Ultra-fast boost (the `nexus/` badge, shown only while
+`fireworks` is the current provider; a `DAILY_DROP` window that starts on the account's first
+`auto` request) speeds `auto` only, so `fireworks/auto` stays in `enabledModels`. Keys saved by `nexus auto` are sent as `x-anthropic-api-key`/`x-openai-api-key`
 from `~/.nexus/config.json`; an `auto.providers` scope (`nexus auto --providers fireworks`) sends
 `x-nexus-providers` instead and withholds them; a dashboard Provider Key needs no header. Never write rows for
 Fireworks ids pi's catalog already has (replaces pi's tuned row). The footer shows the served model and the

@@ -5,4 +5,5 @@ package-lock.json
 .tmp-*/
 all-prompts.md
 pi-setup/searchd/target/
+pi-setup/config-skills/colab/
 
