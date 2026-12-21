@@ -22,6 +22,7 @@ import { Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { headTail } from "./lib/output-buffer";
 import { boxRendererWindowed, osc8Link, type BoxSection, type BoxLine, type Excerpt } from "./lib/box-format";
+import { compactPath, renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
 import { getText, getContainer } from "./lib/tui";
 import { GITIGNORE_NOTE, rgFiles, rgLocation } from "./lib/rg";
 import { askSearchd, searchdNotices } from "./lib/searchd";
@@ -165,17 +166,15 @@ export function createGrepTool(): ToolDefinition {
 			),
 		}),
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const pattern = args.pattern || "...";
 			const searchPath = args.path || args.glob || ".";
-			const home = os.homedir();
-			const shortened = searchPath.startsWith(home) ? `~${searchPath.slice(home.length)}` : searchPath;
-			const linkedPath = searchPath.startsWith("/") ? osc8Link(`file://${searchPath}`, shortened) : shortened;
-			const caseSuffix = args.caseSensitive === false ? " -i" : "";
-			text.setText(theme.fg("toolTitle", theme.bold("Grep ")) + theme.fg("dim", `/${pattern}/${caseSuffix} in ${linkedPath}`));
-			return text;
+			const shortened = compactPath(searchPath, context?.cwd);
+			const linkedPath = typeof searchPath === "string" && searchPath.startsWith("/") ? osc8Link(`file://${searchPath}`, shortened) : shortened;
+			const caseSuffix = args.caseSensitive === false || args.ignoreCase === true ? " -i" : "";
+			return renderCompactCall("Grep", `/${pattern}/${caseSuffix} in ${linkedPath}`, theme, context);
 		},
 
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
@@ -495,44 +494,61 @@ export function createGrepTool(): ToolDefinition {
 			});
 		},
 
-		renderResult(result: any, { expanded }: { expanded: boolean }, _theme: any, context: any) {
-			const Container = getContainer();
-			const container = context?.lastComponent ?? new Container();
-			container.clear();
-
+		renderResult(result: any, { expanded }: { expanded: boolean }, theme: any, context: any) {
+			const state = context?.state as CompactRowState | undefined;
+			const target = state?.headerTarget ?? `/${context?.args?.pattern ?? "..."}/`;
+			const isError = context?.isError === true;
 			const fileGroups: GrepFile[] | undefined = result.details?.fileGroups;
 			const notices: string[] = result.details?.notices ?? [];
 			const basePath: string | undefined = result.details?.searchPath;
 
-			// fallback for old results or error results without fileGroups
 			if (!fileGroups?.length) {
-				const text = result.content?.[0]?.text ?? "(no output)";
-				container.addChild(new Text(text, 0, 0));
-				return container;
+				const raw = result.content?.[0]?.text ?? "(no output)";
+				return renderCompactResult(
+					{
+						verb: "Grep",
+						target,
+						stat: isError ? undefined : "· 0 matches",
+						isError,
+						errorText: isError ? raw : undefined,
+						expanded,
+						fullBody: () => new Text(raw, 0, 0),
+					},
+					theme,
+					context,
+				);
 			}
 
+			const totalMatches = fileGroups.reduce((sum, g) => sum + g.matches.filter((m) => !m.isContext).length, 0);
+			const fileCount = fileGroups.length;
+			const stat = `· ${totalMatches} ${totalMatches === 1 ? "match" : "matches"} in ${fileCount} ${fileCount === 1 ? "file" : "files"}`;
 			const sections = grepToSections(fileGroups);
-
-			// wrap section headers in OSC 8 file:// links
 			if (basePath) {
 				for (let i = 0; i < sections.length; i++) {
 					const relPath = fileGroups[i].path;
 					const absPath = basePath + "/" + relPath;
-					sections[i] = { ...sections[i], header: osc8Link(`file://${absPath}`, sections[i].header) };
+					sections[i] = { ...sections[i], header: osc8Link(`file://${absPath}`, sections[i].header ?? relPath) };
 				}
 			}
 
-			const renderer = boxRendererWindowed(
-				() => sections,
+			return renderCompactResult(
 				{
-					collapsed: { maxSections: COLLAPSED_MAX_FILES, excerpts: COLLAPSED_EXCERPTS },
-					expanded: {},
+					verb: "Grep",
+					target,
+					stat,
+					isError,
+					expanded,
+					fullBody: () =>
+						boxRendererWindowed(
+							() => sections,
+							{ collapsed: { maxSections: COLLAPSED_MAX_FILES, excerpts: COLLAPSED_EXCERPTS }, expanded: {} },
+							notices.length > 0 ? notices : undefined,
+							expanded,
+						),
 				},
-				notices.length > 0 ? notices : undefined,
-				expanded,
+				theme,
+				context,
 			);
-			container.addChild(renderer);
-			return container;
 		},
 	};
 }

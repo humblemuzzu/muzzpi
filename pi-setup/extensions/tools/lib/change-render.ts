@@ -7,6 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { boxRendererWindowed, osc8Link, type BoxBlock, type BoxLine, type BoxSection, type BoxWindowedOpts, type Excerpt } from "./box-format";
 import { computeDiffStats, formatStats, sumStats } from "./diff-stats";
+import { compactPath, isCompactToolView, renderCompactCall, renderCompactResult, type CompactRowState } from "./tool-view";
 import { getContainer, getText } from "./tui";
 
 export interface FileChangeSummary {
@@ -69,53 +70,92 @@ function colorLine(line: BoxLine, theme: any): BoxLine {
 
 export function renderChangeCall(verb: string, streamField?: string) {
 	return (args: any, theme: any, context: any) => {
-		const Text = getText();
-		const Container = getContainer();
 		const filePath = typeof args?.path === "string" && args.path ? args.path : typeof args?.file_path === "string" ? args.file_path : "...";
-		const header = theme.fg("toolTitle", theme.bold(`${verb} `)) + theme.fg("dim", shortenPath(filePath));
+		const target = compactPath(filePath, context?.cwd);
 		const streamed = streamField ? args?.[streamField] : undefined;
-		if (!context?.isPartial || typeof streamed !== "string" || !streamed) {
-			const text = context?.lastComponent instanceof Text ? context.lastComponent : new Text("", 0, 0);
-			text.setText(header);
-			return text;
-		}
-		const container = new Container();
-		container.addChild(new Text(header, 0, 0));
-		container.addChild(new Text(streamed, 0, 0));
-		return container;
+		const stat = context?.isPartial && typeof streamed === "string" && streamed
+			? `· ${streamed.split("\n").length} lines`
+			: undefined;
+		return renderCompactCall(verb, target, theme, context, stat);
 	};
 }
 
 export function renderChangeResult(result: any, { expanded }: { expanded: boolean }, theme: any, context: any) {
 	const Container = getContainer();
 	const Text = getText();
-	const container = context?.lastComponent ?? new Container();
-	container.clear();
-
+	const state = context?.state as CompactRowState | undefined;
+	const verb = state?.headerVerb ?? "Edit";
+	const isError = context?.isError === true;
 	const changes: FileChangeSummary[] = result.details?.changes ?? [];
+
 	if (changes.length === 0) {
 		const text = (result.content ?? [])
 			.filter((part: any) => part.type === "text")
 			.map((part: any) => part.text)
 			.join("\n");
-		container.addChild(new Text(theme.fg("dim", text || "(no changes)"), 0, 0));
-		return container;
+		return renderCompactResult(
+			{
+				verb,
+				target: state?.headerTarget ?? compactPath(context?.args?.path, context?.cwd),
+				stat: isError ? undefined : "· (no changes)",
+				isError,
+				errorText: isError ? text : undefined,
+				expanded,
+			},
+			theme,
+			context,
+		);
 	}
 
 	const cwd: string = context?.cwd ?? process.cwd();
-	for (const change of changes) {
+	const parsed = changes.map((change) => {
 		const display = displayName(change.path, cwd);
 		const sections = parseDiffToSections(display, change.diff);
-		container.addChild(new Text(formatStats(sumStats([computeDiffStats(sections)]), theme), 0, 0));
+		const stats = computeDiffStats(sections);
 		const linked = change.path.startsWith("/") ? osc8Link(`file://${change.path}`, display) : display;
-		const build = (): BoxSection[] =>
-			sections.map((s) => ({
-				header: linked,
-				blocks: (!expanded && s.blocks.length > 1 ? s.blocks.slice(-1) : s.blocks).map((b) => ({
-					lines: b.lines.map((line) => colorLine(line, theme)),
-				})),
-			}));
-		container.addChild(boxRendererWindowed(build, { collapsed: DIFF_BOX, expanded: DIFF_BOX }));
+		return { change, display, linked, sections, stats };
+	});
+	const total = sumStats(parsed.map((p) => p.stats));
+	const statParts: string[] = [];
+	if (total.added > 0) statParts.push(`+${total.added}`);
+	if (total.removed > 0) statParts.push(`-${total.removed}`);
+	if (total.modified > 0) statParts.push(`~${total.modified}`);
+	const statText = statParts.length > 0 ? `(${statParts.join(" ")})` : undefined;
+	const primary = parsed[0]!;
+	const target = parsed.length === 1 ? primary.linked : `${primary.linked} +${parsed.length - 1} more`;
+
+	if (!expanded && isCompactToolView()) {
+		return renderCompactResult(
+			{ verb, target, stat: statText, isError, expanded: false },
+			theme,
+			context,
+		);
 	}
-	return container;
+
+	return renderCompactResult(
+		{
+			verb,
+			target,
+			stat: statText,
+			isError,
+			expanded: true,
+			fullBody: () => {
+				const box = new Container();
+				for (const item of parsed) {
+					box.addChild(new Text(formatStats(item.stats, theme), 0, 0));
+					const build = (): BoxSection[] =>
+						item.sections.map((s) => ({
+							header: item.linked,
+							blocks: (!expanded && s.blocks.length > 1 ? s.blocks.slice(-1) : s.blocks).map((b) => ({
+								lines: b.lines.map((line) => colorLine(line, theme)),
+							})),
+						}));
+					box.addChild(boxRendererWindowed(build, { collapsed: DIFF_BOX, expanded: {} }, undefined, expanded));
+				}
+				return box;
+			},
+		},
+		theme,
+		context,
+	);
 }

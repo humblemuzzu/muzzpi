@@ -107,6 +107,16 @@ describe("box-format never emits a line wider than the width it was given", () =
 });
 
 describe("box-format content lines respect width in every script", () => {
+	test("emits no full ANSI reset (\\x1b[0m) that would wipe surrounding background colors", () => {
+		const out = formatBoxesWindowed(
+			[{ header: "src/demo.ts", blocks: [{ lines: [{ gutter: "1", text: "const x = 1;", highlight: true }, { gutter: "2", text: "const y = 2;", highlight: false }] }] }],
+			{},
+			["notice"],
+			80,
+		);
+		expect(out).not.toContain("\x1b[0m");
+	});
+
 	for (const { name, text } of CORPUS) {
 		for (const width of [20, 80, 125]) {
 			test(`content: ${name} @ width ${width}`, () => {

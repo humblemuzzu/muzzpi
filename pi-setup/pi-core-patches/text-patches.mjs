@@ -356,18 +356,448 @@ function ${save}() {
 `;
 }
 
+const TOOL_GROUP_CODE = `
+// LOCAL PATCH (muzzpi): ToolGroupComponent - OpenCode grouped (+ N commands, M reads), Devin compact (tight 1-line stack), and full modes.
+function getToolViewBridge() {
+    const existing = globalThis.__muzzpiToolView;
+    if (existing && typeof existing.getMode === "function" && typeof existing.getGroupExpand === "function")
+        return existing;
+    const prefsPath = _muzzJoin(_muzzGetAgentDir(), "cache", "tool-view.json");
+    let mode = "grouped";
+    let groupExpand = "lines";
+    try {
+        const parsed = JSON.parse(_muzzReadFileSync(prefsPath, "utf8"));
+        if (parsed?.mode === "grouped" || parsed?.mode === "compact" || parsed?.mode === "full")
+            mode = parsed.mode;
+        if (parsed?.groupExpand === "lines" || parsed?.groupExpand === "preview")
+            groupExpand = parsed.groupExpand;
+    }
+    catch { }
+    const listeners = new Set();
+    const saveAndNotify = () => {
+        try {
+            _muzzMkdirSync(_muzzDirname(prefsPath), { recursive: true });
+            const tmp = prefsPath + "." + process.pid + ".tmp";
+            _muzzWriteFileSync(tmp, JSON.stringify({ mode: bridge.mode, groupExpand: bridge.groupExpand }));
+            _muzzRenameSync(tmp, prefsPath);
+        }
+        catch { }
+        for (const fn of listeners) {
+            try { fn(bridge.mode, bridge.groupExpand); }
+            catch { }
+        }
+    };
+    const bridge = {
+        mode,
+        groupExpand,
+        getMode() { return bridge.mode; },
+        setMode(next) {
+            if (next !== "grouped" && next !== "compact" && next !== "full") return;
+            bridge.mode = next;
+            saveAndNotify();
+        },
+        getGroupExpand() { return bridge.groupExpand; },
+        setGroupExpand(next) {
+            if (next !== "lines" && next !== "preview") return;
+            bridge.groupExpand = next;
+            saveAndNotify();
+        },
+        subscribe(fn) {
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+        },
+    };
+    globalThis.__muzzpiToolView = bridge;
+    return bridge;
+}
+function getToolViewMode() {
+    return getToolViewBridge().getMode();
+}
+function getToolGroupExpand() {
+    return getToolViewBridge().getGroupExpand();
+}
+
+const TOOL_CATEGORY_ORDER = ["command", "edit", "read", "search", "agent", "skill", "commit", "screenshot", "script", "tool"];
+const TOOL_CATEGORY_PLURAL = {
+    command: "commands",
+    edit: "edits",
+    read: "reads",
+    search: "searches",
+    agent: "agents",
+    skill: "skills",
+    commit: "commits",
+    screenshot: "screenshots",
+    script: "scripts",
+    tool: "tools",
+};
+function toolCategory(name) {
+    switch (name) {
+        case "bash":
+            return "command";
+        case "edit":
+        case "write":
+        case "undo_edit":
+        case "redo_edit":
+            return "edit";
+        case "read":
+        case "read_github":
+        case "read_web_page":
+        case "read_session":
+            return "read";
+        case "grep":
+        case "find":
+        case "ls":
+        case "web_search":
+        case "x_search":
+        case "search_sessions":
+        case "search_github":
+        case "glob_github":
+        case "list_directory_github":
+        case "list_repositories":
+        case "commit_search":
+        case "diff":
+            return "search";
+        case "chad":
+        case "delegate":
+        case "oracle":
+        case "finder":
+        case "librarian":
+        case "review_code":
+        case "agents":
+            return "agent";
+        case "skill":
+            return "skill";
+        case "commit":
+            return "commit";
+        case "screenshot":
+            return "screenshot";
+        case "codemode":
+            return "script";
+        default:
+            return "tool";
+    }
+}
+
+export function formatToolGroupSummary(tools) {
+    const counts = new Map();
+    let failed = 0;
+    for (const tool of tools) {
+        const cat = toolCategory(tool.toolName);
+        counts.set(cat, (counts.get(cat) ?? 0) + 1);
+        if (tool.result?.isError)
+            failed++;
+    }
+    const parts = [];
+    for (const cat of TOOL_CATEGORY_ORDER) {
+        const n = counts.get(cat) ?? 0;
+        if (n > 0)
+            parts.push(n + " " + (n === 1 ? cat : TOOL_CATEGORY_PLURAL[cat]));
+    }
+    return { text: parts.join(", ") || (tools.length + " tool" + (tools.length === 1 ? "" : "s")), failed };
+}
+
+export class ToolGroupComponent {
+    tools = [];
+    expanded = false;
+    ui;
+    outputPad;
+    layout = [];
+    headerRow = -1;
+    unsub;
+
+    constructor(firstTool, ui, outputPad = 1) {
+        this.ui = ui;
+        this.outputPad = outputPad;
+        this.addTool(firstTool);
+        const weak = new WeakRef(this);
+        let stop;
+        stop = getToolViewBridge().subscribe(() => {
+            const self = weak.deref();
+            if (!self) {
+                stop?.();
+                return;
+            }
+            self.invalidate();
+            try {
+                self.ui?.requestRender?.();
+            }
+            catch { }
+        });
+        this.unsub = stop;
+    }
+
+    addTool(tool) {
+        this.tools.push(tool);
+        if (this.expanded && getToolGroupExpand() === "preview")
+            tool.setExpanded(true);
+    }
+
+    setExpanded(expanded) {
+        this.expanded = expanded;
+        for (const tool of this.tools)
+            tool.setExpanded(expanded);
+        this.invalidate();
+    }
+
+    setShowImages(show) {
+        for (const tool of this.tools)
+            tool.setShowImages(show);
+    }
+
+    setImageWidthCells(width) {
+        for (const tool of this.tools)
+            tool.setImageWidthCells(width);
+    }
+
+    setOutputPad(outputPad) {
+        this.outputPad = outputPad;
+        for (const tool of this.tools)
+            tool.setOutputPad(outputPad);
+    }
+
+    invalidate() {
+        for (const tool of this.tools)
+            tool.invalidate();
+    }
+
+    render(width) {
+        const mode = getToolViewMode();
+        this.layout = [];
+        this.headerRow = -1;
+        if (this.tools.length === 0)
+            return [];
+
+        if (mode === "full") {
+            const lines = [];
+            for (const tool of this.tools) {
+                tool.suppressLeadingSpacer = false;
+                const startY = lines.length;
+                const toolLines = tool.render(width);
+                for (const line of toolLines)
+                    lines.push(line);
+                if (toolLines.length > 0)
+                    this.layout.push({ tool, startY, height: toolLines.length });
+            }
+            return lines;
+        }
+
+        if (mode === "compact") {
+            const lines = [];
+            let emitted = false;
+            for (const tool of this.tools) {
+                tool.suppressLeadingSpacer = true;
+                const toolLines = tool.render(width);
+                if (toolLines.length === 0)
+                    continue;
+                if (!emitted) {
+                    lines.push("");
+                    emitted = true;
+                }
+                const startY = lines.length;
+                for (const line of toolLines)
+                    lines.push(line);
+                this.layout.push({ tool, startY, height: toolLines.length });
+            }
+            return lines;
+        }
+
+        const running = this.tools.filter((t) => !t.result || t.isPartial);
+        const finished = this.tools.filter((t) => t.result && !t.isPartial);
+        const pad = " ".repeat(Math.max(0, this.outputPad));
+        const lines = [""];
+
+        if (running.length > 0 && !this.expanded) {
+            if (finished.length > 0) {
+                const { text, failed } = formatToolGroupSummary(finished);
+                const failSuffix = failed > 0 ? " \u00b7 " + theme.fg("error", failed + " failed") : "";
+                this.headerRow = lines.length;
+                lines.push(_muzzTruncateToWidth(pad + theme.fg("muted", "+ " + text) + failSuffix, width, "\u2026"));
+            }
+            for (const tool of running) {
+                tool.suppressLeadingSpacer = true;
+                const startY = lines.length;
+                const toolLines = tool.render(width);
+                for (const line of toolLines)
+                    lines.push(line);
+                if (toolLines.length > 0)
+                    this.layout.push({ tool, startY, height: toolLines.length });
+            }
+            return lines;
+        }
+
+        const { text, failed } = formatToolGroupSummary(this.tools);
+        const glyph = this.expanded ? "-" : "+";
+        const failSuffix = failed > 0 ? " \u00b7 " + theme.fg("error", failed + " failed") : "";
+        this.headerRow = lines.length;
+        lines.push(_muzzTruncateToWidth(pad + theme.fg("muted", glyph + " " + text) + failSuffix, width, "\u2026"));
+
+        if (this.expanded) {
+            for (const tool of this.tools) {
+                tool.suppressLeadingSpacer = true;
+                const startY = lines.length;
+                const toolLines = tool.render(width);
+                for (const line of toolLines)
+                    lines.push(line);
+                if (toolLines.length > 0)
+                    this.layout.push({ tool, startY, height: toolLines.length });
+            }
+            return lines;
+        }
+
+        for (const tool of this.tools) {
+            if (tool.result?.isError) {
+                tool.suppressLeadingSpacer = true;
+                const startY = lines.length;
+                const toolLines = tool.render(width);
+                for (const line of toolLines)
+                    lines.push(line);
+                if (toolLines.length > 0)
+                    this.layout.push({ tool, startY, height: toolLines.length });
+            }
+            else if (tool.imageComponents?.length > 0) {
+                for (const img of tool.imageComponents) {
+                    const imgLines = img.render(width);
+                    if (imgLines.length > 0) {
+                        lines.push("");
+                        for (const line of imgLines)
+                            lines.push(line);
+                    }
+                }
+            }
+        }
+        return lines;
+    }
+
+    handleMouse(event) {
+        if (event.type === "click" && event.button === "left" && this.headerRow >= 0 && event.y === this.headerRow) {
+            this.expanded = !this.expanded;
+            if (this.expanded) {
+                if (getToolGroupExpand() === "preview") {
+                    for (const tool of this.tools)
+                        tool.setExpanded(true);
+                }
+            }
+            else {
+                for (const tool of this.tools)
+                    tool.setExpanded(false);
+            }
+            this.invalidate();
+            this.ui?.requestRender?.();
+            return { handled: true };
+        }
+        for (const slot of this.layout) {
+            if (event.y >= slot.startY && event.y < slot.startY + slot.height) {
+                const res = slot.tool.handleMouse?.({
+                    ...event,
+                    y: event.y - slot.startY,
+                    height: slot.height,
+                });
+                if (res?.handled)
+                    this.ui?.requestRender?.();
+                return res;
+            }
+        }
+        return undefined;
+    }
+}
+`;
+
 export const PATCHES = [
 	{
 		id: "tool-row-result",
-		what: "a finished tool row keeps only what it draws, not the up to 1 MiB of structuredContent",
+		what: "a finished tool row keeps only what it draws, not the up to 1 MiB of structuredContent, and groups consecutive tool calls via ToolGroupComponent",
 		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
 		package: "@earendil-works/pi-coding-agent",
 		file: "dist/modes/interactive/interactive-mode.js",
 		stock: "68afc9835bcebaf433b56222ac8ee5f6405312140b4bf13576c56a0ba786607f",
 		edits: [
 			[
+				'import { ToolExecutionComponent } from "./components/tool-execution.js";',
+				`import { ToolExecutionComponent, ToolGroupComponent } from "./components/tool-execution.js"; // ${MARK}`,
+			],
+			[
+				"    // Tool execution tracking: toolCallId -> component\n    pendingTools = new Map();",
+				`    // Tool execution tracking: toolCallId -> component\n    pendingTools = new Map();\n    addToolComponent(component) { // ${MARK}\n        let last;\n        for (let i = this.chatContainer.children.length - 1; i >= 0; i--) {\n            const child = this.chatContainer.children[i];\n            if (child instanceof ToolGroupComponent) {\n                last = child;\n                break;\n            }\n            if (typeof child?.render === "function" && child.render(80).length === 0)\n                continue;\n            break;\n        }\n        if (last) {\n            last.addTool(component);\n            return;\n        }\n        const group = new ToolGroupComponent(component, this.ui, this.outputPad);\n        if (this.toolOutputExpanded) group.setExpanded(true);\n        this.chatContainer.addChild(group);\n    }`,
+			],
+			[
+				"                                component.setExpanded(this.toolOutputExpanded);\n                                this.chatContainer.addChild(component);\n                                this.pendingTools.set(content.id, component);",
+				`                                component.setExpanded(this.toolOutputExpanded);\n                                this.addToolComponent(component); // ${MARK}\n                                this.pendingTools.set(content.id, component);`,
+			],
+			[
+				"                    component.setExpanded(this.toolOutputExpanded);\n                    this.chatContainer.addChild(component);\n                    this.pendingTools.set(event.toolCallId, component);",
+				`                    component.setExpanded(this.toolOutputExpanded);\n                    this.addToolComponent(component); // ${MARK}\n                    this.pendingTools.set(event.toolCallId, component);`,
+			],
+			[
+				"                        component.setExpanded(this.toolOutputExpanded);\n                        this.chatContainer.addChild(component);\n                        if (message.stopReason === \"aborted\" || message.stopReason === \"error\") {",
+				`                        component.setExpanded(this.toolOutputExpanded);\n                        this.addToolComponent(component); // ${MARK}\n                        if (message.stopReason === "aborted" || message.stopReason === "error") {`,
+			],
+			[
+				"                    for (const child of this.chatContainer.children) {\n                        if (child instanceof ToolExecutionComponent) {\n                            child.setShowImages(enabled);\n                        }\n                    }",
+				`                    for (const child of this.chatContainer.children) {\n                        if (child instanceof ToolExecutionComponent || child instanceof ToolGroupComponent) { // ${MARK}\n                            child.setShowImages(enabled);\n                        }\n                    }`,
+			],
+			[
+				"                    for (const child of this.chatContainer.children) {\n                        if (child instanceof ToolExecutionComponent) {\n                            child.setImageWidthCells(width);\n                        }\n                    }",
+				`                    for (const child of this.chatContainer.children) {\n                        if (child instanceof ToolExecutionComponent || child instanceof ToolGroupComponent) { // ${MARK}\n                            child.setImageWidthCells(width);\n                        }\n                    }`,
+			],
+			[
 				"component.updateResult({ ...event.result, isError: event.isError, durationMs: event.durationMs });",
 				`component.updateResult({ content: event.result.content, details: event.result.details, isError: event.isError, durationMs: event.durationMs }); // ${MARK}`,
+			],
+		],
+	},
+	{
+		id: "tool-groups",
+		what: "add ToolGroupComponent (OpenCode grouped, Devin compact tight-stack, and full modes) plus suppressLeadingSpacer on ToolExecutionComponent",
+		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
+		package: "@earendil-works/pi-coding-agent",
+		file: "dist/modes/interactive/components/tool-execution.js",
+		stock: "d3a8bafd64d526ad1ace264b0d6e75a7fe099c1ad9ac0ccbd9eb8845235a29c9",
+		edits: [
+			[
+				'import { Box, Container, getCapabilities, Image, MouseRegion, Spacer, Text, } from "@earendil-works/pi-tui";',
+				`import { mkdirSync as _muzzMkdirSync, readFileSync as _muzzReadFileSync, renameSync as _muzzRenameSync, writeFileSync as _muzzWriteFileSync } from "node:fs";\nimport { dirname as _muzzDirname, join as _muzzJoin } from "node:path";\nimport { Box, Container, getCapabilities, Image, MouseRegion, Spacer, Text, truncateToWidth as _muzzTruncateToWidth } from "@earendil-works/pi-tui";\nimport { getAgentDir as _muzzGetAgentDir } from "../../../config.js"; // ${MARK}`,
+			],
+			[
+				"    hideComponent = false;",
+				`    hideComponent = false;\n    suppressLeadingSpacer = false; // ${MARK}`,
+			],
+			[
+				"            if (contentLines.length > 0) {\n                lines.push(\"\");\n                // Append in a loop: spreading hundreds of thousands of wrapped lines exceeds V8's argument limit.\n                for (const line of contentLines)\n                    lines.push(line);\n            }",
+				`            if (contentLines.length > 0) {\n                if (!this.suppressLeadingSpacer) // ${MARK}\n                    lines.push("");\n                for (const line of contentLines)\n                    lines.push(line);\n            }`,
+			],
+			[
+				"    handleMouse(event) {\n        if (!this.hasRendererDefinition() || this.getRenderShell() !== \"self\")\n            return super.handleMouse(event);\n        if (event.y <= 0 || event.y > this.selfRenderHeight)\n            return undefined;\n        return this.selfRenderContainer.handleMouse({\n            ...event,\n            y: event.y - 1,\n            height: this.selfRenderHeight,\n        });\n    }",
+				`    handleMouse(event) {\n        if (!this.hasRendererDefinition() || this.getRenderShell() !== "self")\n            return super.handleMouse(event);\n        const offset = this.suppressLeadingSpacer ? 0 : 1; // ${MARK}\n        if (event.y < offset || event.y >= offset + this.selfRenderHeight)\n            return undefined;\n        return this.selfRenderContainer.handleMouse({\n            ...event,\n            y: event.y - offset,\n            height: this.selfRenderHeight,\n        });\n    }`,
+			],
+			[
+				"//# sourceMappingURL=tool-execution.js.map",
+				`${TOOL_GROUP_CODE}\n//# sourceMappingURL=tool-execution.js.map`,
+			],
+		],
+	},
+	{
+		id: "compact-codemode",
+		what: "render built-in codemode tool with renderShell: self, compact 1-line summary on finish, live nested call progress, and full script/output on expand",
+		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
+		package: "@earendil-works/pi-coding-agent",
+		file: "dist/extensions/codemode/renderer.js",
+		stock: "fff4c8ae82fc420a0468e83e7a010b673db3f09dfa70f121f613b1dfdec94587",
+		edits: [
+			[
+				'import { Container, Spacer, Text } from "@earendil-works/pi-tui";',
+				`import { Container, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui"; // ${MARK}`,
+			],
+			[
+				"export const codemodeRenderers = {",
+				`// ${MARK}: borderless compact codemode\nfunction isCompactCodemode(expanded) {\n    if (expanded) return false;\n    const mode = globalThis.__muzzpiToolView?.getMode?.() ?? "grouped";\n    return mode !== "full";\n}\nclass CodemodeCallLine {\n    text = "";\n    state;\n    cache;\n    update(text, state) {\n        this.text = text;\n        this.state = state;\n    }\n    render(width) {\n        const hidden = Boolean(this.state?.codemodeDone);\n        if (this.cache && this.cache.width === width && this.cache.hidden === hidden && this.cache.text === this.text) return this.cache.lines;\n        const lines = hidden || !this.text ? [] : [Number.isFinite(width) && width > 0 ? truncateToWidth(this.text, width, "…") : this.text];\n        this.cache = { width, hidden, text: this.text, lines };\n        return lines;\n    }\n    invalidate() { this.cache = undefined; }\n}\nexport const codemodeRenderers = {\n    renderShell: "self",`,
+			],
+			[
+				"        const component = context.lastComponent ?? new Container();\n        component.clear();\n        if (code === null) {\n            component.addChild(new Text(`${title} ${theme.fg(\"error\", \"[invalid arg]\")}`, 0, 0));\n            return component;\n        }\n        component.addChild(new Text(title, 0, 0));",
+				`        const pad = " ".repeat(Math.max(0, context.outputPad ?? 1));\n        if (isCompactCodemode(context.expanded)) { // ${MARK}\n            const line = context.lastComponent instanceof CodemodeCallLine ? context.lastComponent : new CodemodeCallLine();\n            const icon = code === null ? theme.fg("error", "✕") : theme.fg("muted", "⋯");\n            const note = code === null ? \` \${theme.fg("error", "[invalid arg]")}\` : "";\n            line.update(\`\${pad}\${icon} \${title}\${note}\`, context.state);\n            return line;\n        }\n        const component = context.lastComponent instanceof Container ? context.lastComponent : new Container();\n        component.clear();\n        if (code === null) {\n            component.addChild(new Text(\`\${pad}\${title} \${theme.fg("error", "[invalid arg]")}\`, 0, 0));\n            return component;\n        }\n        component.addChild(new Text(\`\${pad}\${title}\`, 0, 0));`,
+			],
+			[
+				"        const calls = result.details?.calls ?? [];\n        if (calls.length > 0) {",
+				`        const pad = " ".repeat(Math.max(0, context.outputPad ?? 1));\n        const calls = result.details?.calls ?? [];\n        if (isCompactCodemode(options.expanded)) { // ${MARK}\n            if (context.state) context.state.codemodeDone = true;\n            const glyph = options.isPartial ? theme.fg("muted", "⋯") : context.isError ? theme.fg("error", "✕") : theme.fg("success", "✓");\n            const parts = [];\n            if (calls.length > 0) parts.push(\`\${calls.length} \${calls.length === 1 ? "call" : "calls"}\`);\n            if (timerText) parts.push(timerText.toLowerCase());\n            const meta = parts.length > 0 ? \` \${theme.fg("muted", "· " + parts.join(" · "))}\` : "";\n            const lines = [\`\${pad}\${glyph} \${theme.fg("toolTitle", theme.bold("Codemode"))}\${meta}\`];\n            if (options.isPartial && calls.length > 0) {\n                for (const call of calls.slice(-4)) lines.push(\`\${pad}  \${formatCall(call, theme, false)}\`);\n            }\n            if (context.isError) {\n                const errText = getTextOutput(result, false).trim();\n                const errLines = errText.split("\\n").filter((l) => l.trim()).slice(-4);\n                for (const l of errLines) lines.push(\`\${pad}  \${theme.fg("error", l)}\`);\n            }\n            component.addChild(new Text(lines.join("\\n"), 0, 0));\n            return component;\n        }\n        if (context.state) context.state.codemodeDone = false;\n        if (calls.length > 0) {`,
 			],
 		],
 	},

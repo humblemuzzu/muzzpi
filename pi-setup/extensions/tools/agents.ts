@@ -6,6 +6,7 @@ import type { AgentResultDetails } from "./lib/agent-notice";
 import type { AgentRuns } from "./lib/agent-runs";
 import type { BashJobs } from "./lib/bash-jobs";
 import { normalizeForDisplay } from "./lib/box-format";
+import { renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
 import { stringList } from "./lib/params";
 import { SUB_AGENT_TOOLS_ENV } from "./lib/sub-agent-prompt";
 
@@ -27,6 +28,33 @@ export function createAgentsTool(runs: AgentRuns, jobs: BashJobs): ToolDefinitio
 			action: Type.Unsafe<(typeof ACTIONS)[number]>({ type: "string", enum: [...ACTIONS], description: "list or stop." }),
 			ids: Type.Optional(Type.Array(Type.String(), { description: `stop only: ${child ? "job ids" : "continueIds or job ids"}, or ["all"].` })),
 		}),
+
+		renderShell: TOOL_SHELL,
+
+		renderCall(args: any, theme: any, context: any) {
+			const target = args.action === "stop" ? `stop ${stringList(args.ids).join(", ") || "..."}` : "list";
+			return renderCompactCall("Agents", target, theme, context);
+		},
+
+		renderResult(result: any, { expanded }: { expanded: boolean }, theme: any, context: any) {
+			const state = context?.state as CompactRowState | undefined;
+			const raw = result.content?.[0]?.type === "text" ? String(result.content[0].text) : "";
+			const isError = context?.isError === true;
+			const lines = raw ? raw.split("\n").filter((l) => l.trim()) : [];
+			return renderCompactResult(
+				{
+					verb: "Agents",
+					target: state?.headerTarget ?? "list",
+					stat: !isError ? `· ${lines.length} ${lines.length === 1 ? "line" : "lines"}` : undefined,
+					isError,
+					errorText: isError ? raw : undefined,
+					expanded,
+					fullBody: () => new Text(normalizeForDisplay(raw || "(no output)"), 0, 0),
+				},
+				theme,
+				context,
+			);
+		},
 
 		async execute(_toolCallId, params: any) {
 			const ids = stringList(params.ids);

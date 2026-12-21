@@ -14,6 +14,7 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { createEditToolDefinition, createWriteToolDefinition, type ToolDefinition } from "@mariozechner/pi-coding-agent";
 import { renderChangeCall, renderChangeResult, type FileChangeSummary } from "./lib/change-render";
+import { TOOL_SHELL } from "./lib/tool-view";
 import { discardChange, saveChange, simpleDiff } from "./lib/file-tracker";
 import { withProcessLock } from "./lib/file-lock";
 import { resolveToAbsolute } from "./lib/fs";
@@ -448,6 +449,7 @@ export function createEditTool(): ToolDefinition {
 		parameters: base.parameters,
 		constrainedSampling: NO_STRICT_SAMPLING,
 		prepareArguments: (args: unknown) => base.prepareArguments(withClaudeNames(args)),
+		renderShell: TOOL_SHELL,
 		renderCall: renderChangeCall("Edit"),
 		renderResult: renderChangeResult,
 
@@ -511,6 +513,7 @@ export function createWriteTool(): ToolDefinition {
 		parameters: base.parameters,
 		constrainedSampling: NO_STRICT_SAMPLING,
 		prepareArguments: renameKeys,
+		renderShell: TOOL_SHELL,
 		renderCall: renderChangeCall("Write", "content"),
 		renderResult: renderChangeResult,
 

@@ -13,7 +13,8 @@ import * as path from "node:path";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 import { resolveWithVariants, listDirectory, type ReadLimits } from "./read";
-import { osc8Link, renderBoxedText } from "./lib/box-format";
+import { boxRendererWindowed, COLLAPSED_EXCERPTS, osc8Link, textSection } from "./lib/box-format";
+import { compactPath, renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
 import { getText } from "./lib/tui";
 
 export function createLsTool(limits: ReadLimits): ToolDefinition {
@@ -31,18 +32,43 @@ export function createLsTool(limits: ReadLimits): ToolDefinition {
 			),
 		}),
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const dirPath = args.path || ".";
-			const home = os.homedir();
-			const shortened = dirPath.startsWith(home) ? `~${dirPath.slice(home.length)}` : dirPath;
-			const linked = dirPath.startsWith("/") ? osc8Link(`file://${dirPath}`, shortened) : shortened;
-			text.setText(theme.fg("toolTitle", theme.bold("ls ")) + theme.fg("dim", linked));
-			return text;
+			const shortened = compactPath(dirPath, context?.cwd);
+			const linked = typeof dirPath === "string" && dirPath.startsWith("/") ? osc8Link(`file://${dirPath}`, shortened) : shortened;
+			return renderCompactCall("Ls", linked, theme, context);
 		},
 
-		renderResult: renderBoxedText,
+		renderResult(result: any, { expanded }: { expanded: boolean }, theme: any, context: any) {
+			const state = context?.state as CompactRowState | undefined;
+			const target = state?.headerTarget ?? compactPath(context?.args?.path || ".", context?.cwd);
+			const raw = result.content?.[0]?.type === "text" ? String(result.content[0].text) : "";
+			const isError = context?.isError === true;
+			const entries = raw
+				? raw.split("\n").filter((l) => l.trim() && !l.startsWith("(note:"))
+				: [];
+			return renderCompactResult(
+				{
+					verb: "Ls",
+					target,
+					stat: isError ? undefined : `· ${entries.length} ${entries.length === 1 ? "entry" : "entries"}`,
+					isError,
+					errorText: isError ? raw : undefined,
+					expanded,
+					fullBody: () =>
+						boxRendererWindowed(
+							() => [textSection(undefined, raw || "(no output)")],
+							{ collapsed: { excerpts: COLLAPSED_EXCERPTS }, expanded: {} },
+							undefined,
+							expanded,
+						),
+				},
+				theme,
+				context,
+			);
+		},
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const resolved = resolveWithVariants(params.path ?? ctx.cwd, ctx.cwd);

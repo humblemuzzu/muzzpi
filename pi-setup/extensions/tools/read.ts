@@ -17,6 +17,13 @@ import * as path from "node:path";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 import { Text } from "@mariozechner/pi-tui";
 import { formatBoxesWindowed, osc8Link, COLLAPSED_EXCERPTS, type BoxSection, type BoxLine } from "./lib/box-format";
+import {
+	compactPath,
+	renderCompactCall,
+	renderCompactResult,
+	TOOL_SHELL,
+	type CompactRowState,
+} from "./lib/tool-view";
 import { expandPath, resolveToAbsolute } from "./lib/fs";
 import { getText, getContainer } from "./lib/tui";
 import { Type } from "@sinclair/typebox";
@@ -378,12 +385,11 @@ export function createReadTool(limits: ReadLimits): ToolDefinition {
 			),
 		}),
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const filePath = args.path || "...";
-			const home = os.homedir();
-			const shortened = filePath.startsWith(home) ? `~${filePath.slice(home.length)}` : filePath;
+			const shortened = compactPath(filePath, context?.cwd);
 			const readRange = args.read_range;
 			let label = shortened;
 			if (Array.isArray(readRange) && readRange.length === 2) {
@@ -391,11 +397,10 @@ export function createReadTool(limits: ReadLimits): ToolDefinition {
 			} else if (args.offset || args.limit) {
 				const start = args.offset || 1;
 				const end = args.limit ? start + args.limit - 1 : undefined;
-				label += `:${start}${end ? `-${end}` : '+'}`;
+				label += `:${start}${end ? `-${end}` : "+"}`;
 			}
-			const linked = filePath.startsWith("/") ? osc8Link(`file://${filePath}`, label) : label;
-			text.setText(theme.fg("toolTitle", theme.bold("Read ")) + theme.fg("dim", linked));
-			return text;
+			const linked = typeof filePath === "string" && filePath.startsWith("/") ? osc8Link(`file://${filePath}`, label) : label;
+			return renderCompactCall("Read", linked, theme, context);
 		},
 
 		async execute(toolCallId, params, signal, _onUpdate, ctx) {
@@ -515,72 +520,101 @@ export function createReadTool(limits: ReadLimits): ToolDefinition {
 			}
 		},
 
-		renderResult(result: any, { expanded }: { expanded: boolean }, _theme: any, context: any) {
-			const Container = getContainer();
-			const container = context?.lastComponent ?? new Container();
-			container.clear();
-
+		renderResult(result: any, { expanded }: { expanded: boolean }, theme: any, context: any) {
+			const state = context?.state as CompactRowState | undefined;
 			const text = result.content?.[0];
-			if (text?.type !== "text") {
-				container.addChild(new Text("(no output)", 0, 0));
-				return container;
-			}
-
-			const filePath: string = result.details?.filePath ?? "";
+			const isError = context?.isError === true;
 			const isDir: boolean = result.details?.isDirectory ?? false;
+			const isImage = Array.isArray(result.content) && result.content.some((c: any) => c.type === "image");
+			const filePath: string = result.details?.filePath ?? result.details?.header ?? context?.args?.path ?? "";
 			const notice: string | undefined = result.details?.notice;
 
-			const rawLines = (text.text as string).split("\n");
+			const target = state?.headerTarget ?? compactPath(filePath, context?.cwd);
+			if (isImage) {
+				const note = result.content.find((c: any) => c.type === "text")?.text ?? "";
+				const dims = note.match(/\d+×\d+/)?.[0];
+				return renderCompactResult(
+					{
+						verb: "Viewed image",
+						target: compactPath(filePath, context?.cwd),
+						stat: dims ? `· ${dims}` : undefined,
+						isError,
+						expanded,
+					},
+					theme,
+					context,
+				);
+			}
 
-			// parse numbered lines (e.g., "  42: content") into BoxLine[]
+			if (text?.type !== "text") {
+				return renderCompactResult(
+					{ verb: "Read", target, stat: "· (no output)", isError, expanded },
+					theme,
+					context,
+				);
+			}
+
+			const rawText = text.text as string;
+			const rawLines = rawText.split("\n");
 			const parsed: BoxLine[] = rawLines.map((line) => {
 				const m = line.match(/^(\s*\d+): (.*)$/);
 				if (m) return { gutter: m[1].trim(), text: m[2], highlight: true };
 				return { text: line, highlight: true };
 			});
 
-			// strip trailing notice that we'll move to the box footer
 			if (notice && parsed.length > 0) {
 				const last = parsed[parsed.length - 1];
 				if (last.text.startsWith(`(${notice}`)) {
-					parsed.pop(); // notice line
-					if (parsed.length && parsed[parsed.length - 1].text === "") {
-						parsed.pop(); // blank before notice
-					}
+					parsed.pop();
+					if (parsed.length && parsed[parsed.length - 1].text === "") parsed.pop();
 				}
 			}
 
+			const lineCount = parsed.length;
+			const stat = isError
+				? undefined
+				: isDir
+					? `· ${lineCount} ${lineCount === 1 ? "entry" : "entries"}`
+					: notice
+						? `· ${notice.replace(/^showing /, "")}`
+						: `· ${lineCount} ${lineCount === 1 ? "line" : "lines"}`;
 			const notices = notice ? [notice] : undefined;
-
 			const section: BoxSection = { blocks: [{ lines: parsed }] };
 
-			// capture expanded in closure — TUI calls render(width) not render(width, expanded)
-			let cachedWidth: number | undefined;
-			let cachedLines: string[] | undefined;
-
-			container.addChild({
-				render(width: number): string[] {
-					if (cachedLines !== undefined && cachedWidth === width) {
-						return cachedLines;
-					}
-
-					const visual = formatBoxesWindowed(
-						[section],
-						expanded ? {} : { excerpts: COLLAPSED_EXCERPTS },
-						notices,
-						width,
-					);
-					cachedLines = visual.split("\n");
-					cachedWidth = width;
-					return cachedLines;
+			return renderCompactResult(
+				{
+					verb: isDir ? "List" : "Read",
+					target,
+					stat,
+					isError,
+					errorText: isError ? rawText : undefined,
+					expanded,
+					fullBody: () => {
+						let cachedWidth: number | undefined;
+						let cachedLines: string[] | undefined;
+						return {
+							render(width: number): string[] {
+								if (cachedLines !== undefined && cachedWidth === width) return cachedLines;
+								const visual = formatBoxesWindowed(
+									[section],
+									expanded ? {} : { excerpts: COLLAPSED_EXCERPTS },
+									notices,
+									width,
+								);
+								cachedLines = visual.split("\n");
+								cachedWidth = width;
+								return cachedLines;
+							},
+							invalidate() {
+								cachedLines = undefined;
+								cachedWidth = undefined;
+							},
+						};
+					},
 				},
-				invalidate() {
-					cachedLines = undefined;
-					cachedWidth = undefined;
-				},
-			});
-
-			return container;
+				theme,
+				context,
+			);
 		},
 	};
 }

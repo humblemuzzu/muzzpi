@@ -15,7 +15,8 @@ import { Type } from "@sinclair/typebox";
 import { formatHeadTail } from "./lib/output-buffer";
 import { GITIGNORE_NOTE, rgFilesNarrowed, rgLocation } from "./lib/rg";
 import { askSearchd, searchdNotices } from "./lib/searchd";
-import { renderBoxedText } from "./lib/box-format";
+import { boxRendererWindowed, COLLAPSED_EXCERPTS, textSection } from "./lib/box-format";
+import { compactPath, renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
 import { getText } from "./lib/tui";
 
 const DEFAULT_LIMIT = 500;
@@ -112,15 +113,42 @@ export function createGlobTool(): ToolDefinition {
 			),
 		}),
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const pattern = args.filePattern || args.pattern || "...";
-			text.setText(theme.fg("toolTitle", theme.bold("Find ")) + theme.fg("dim", pattern));
-			return text;
+			const dir = args.path ? ` in ${compactPath(args.path, context?.cwd)}` : "";
+			return renderCompactCall("Find", `${pattern}${dir}`, theme, context);
 		},
 
-		renderResult: renderBoxedText,
+		renderResult(result: any, { expanded }: { expanded: boolean }, theme: any, context: any) {
+			const state = context?.state as CompactRowState | undefined;
+			const target = state?.headerTarget ?? String(context?.args?.filePattern ?? context?.args?.pattern ?? "...");
+			const raw = result.content?.[0]?.type === "text" ? String(result.content[0].text) : "";
+			const isError = context?.isError === true;
+			const totalMatch = raw.match(/\((\d+) total results\)/);
+			const lines = raw ? raw.split("\n").filter((l) => l.trim() && !l.startsWith("(") && !l.startsWith("[")) : [];
+			const count = totalMatch ? Number(totalMatch[1]) : raw.startsWith("no files") ? 0 : lines.length;
+			return renderCompactResult(
+				{
+					verb: "Find",
+					target,
+					stat: isError ? undefined : `· ${count} ${count === 1 ? "file" : "files"}`,
+					isError,
+					errorText: isError ? raw : undefined,
+					expanded,
+					fullBody: () =>
+						boxRendererWindowed(
+							() => [textSection(undefined, raw || "(no output)")],
+							{ collapsed: { excerpts: COLLAPSED_EXCERPTS }, expanded: {} },
+							undefined,
+							expanded,
+						),
+				},
+				theme,
+				context,
+			);
+		},
 
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const globPattern = params.filePattern ?? params.pattern;

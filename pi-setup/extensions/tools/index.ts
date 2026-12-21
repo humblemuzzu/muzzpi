@@ -66,6 +66,7 @@ import {
 } from "./lib/psst";
 import { registerPsstCommand } from "./psst-command";
 import { registerRetiredCommands } from "./retired-commands";
+import { registerViewCommand } from "./view-command";
 import { requestApproval } from "./lib/approval";
 import { setBlockedReporter } from "./lib/choice-dialog";
 import { describeMcpCall, destructiveMcpReason, mcpCallOf } from "./lib/destructive-mcp";
@@ -329,5 +330,6 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	registerPsstCommand(pi);
+	registerViewCommand(pi);
 	registerRetiredCommands(pi);
 }

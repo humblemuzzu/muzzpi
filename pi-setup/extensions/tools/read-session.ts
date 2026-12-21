@@ -19,6 +19,7 @@ import { RepetitionWatch } from "./lib/repetition";
 import { toolError } from "./lib/run-sub-agent";
 import { buildTranscript, findSessionFile, fitLimit, renderTranscript, splitTranscript, type Part, type Transcript } from "./lib/session-transcript";
 import { clip, renderSubAgentResult, subAgentResult, type SingleResult } from "./lib/sub-agent-render";
+import { renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
 
 /** measured 3.1–3.5 on real transcripts with DeepSeek's tokenizer; under the low end keeps a read inside the window */
 const CHARS_PER_TOKEN = 3.0;
@@ -329,16 +330,35 @@ export function createReadSessionTool(config: ReadSessionConfig = {}): ToolDefin
 			return subAgentResult(`${text}${cutOff}\n\n---\n${coverage(transcript, read.chars, read.parts, read.limit, reader.usage)}`, details);
 		},
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const text = context?.lastComponent ?? new Text("", 0, 0);
-			let label = theme.fg("toolTitle", theme.bold("read_session ")) + theme.fg("dim", args.goal ? clip(args.goal, 60) : "...");
-			if (args.session_id) label += theme.fg("muted", ` (${clip(String(args.session_id), 12)})`);
-			if (args.last_turns) label += theme.fg("muted", ` last ${args.last_turns}`);
-			if (args.around_entry) label += theme.fg("muted", ` around ${args.around_entry}`);
-			text.setText(label);
-			return text;
+			const parts = [
+				args.goal ? clip(args.goal, 60) : "...",
+				args.session_id ? `(${clip(String(args.session_id), 12)})` : "",
+				args.last_turns ? `last ${args.last_turns}` : "",
+				args.around_entry ? `around ${args.around_entry}` : "",
+			].filter(Boolean);
+			return renderCompactCall("Read session", parts.join(" "), theme, context);
 		},
 
-		renderResult: renderSubAgentResult("read_session"),
+		renderResult(result: any, options: any, theme: any, context: any) {
+			const state = context?.state as CompactRowState | undefined;
+			const isError = context?.isError === true;
+			const raw = result.content?.[0]?.type === "text" ? String(result.content[0].text) : "";
+			const fallback = renderSubAgentResult("read_session");
+			return renderCompactResult(
+				{
+					verb: "Read session",
+					target: state?.headerTarget ?? clip(String(context?.args?.goal ?? "..."), 60),
+					isError,
+					errorText: isError ? raw : undefined,
+					expanded: Boolean(options?.expanded),
+					fullBody: () => fallback(result, options, theme, context),
+				},
+				theme,
+				context,
+			);
+		},
 	};
 }

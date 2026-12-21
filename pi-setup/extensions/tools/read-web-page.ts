@@ -11,6 +11,7 @@ import { Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { emptyAgentModels, mainRoute, modelParams, resolveRoute, type AgentModels, type ModelRoute } from "./lib/agent-models";
 import { osc8Link } from "./lib/box-format";
+import { formatBytesCompact, renderCompactCall, renderCompactResult, singleLine, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
 import { getExtensionConfig } from "./lib/config";
 import { runSubAgent, toolError } from "./lib/run-sub-agent";
 import { renderSubAgentResult } from "./lib/sub-agent-render";
@@ -391,23 +392,39 @@ export function createReadWebPageTool(config: ReadWebPageConfig = {}): ToolDefin
 			return result;
 		},
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const url = args.url || "...";
 			const displayUrl = clip(url, 60);
-			const linkedUrl = url.startsWith("http") ? osc8Link(url, displayUrl) : displayUrl;
-			let label = theme.fg("toolTitle", theme.bold("read_web_page ")) + theme.fg("dim", linkedUrl);
-			if (args.format === "json") label += theme.fg("muted", " json");
-			if (args.links) label += theme.fg("muted", " +links");
-			const promptLabel = args.prompt || args.objective;
-			if (promptLabel) label += theme.fg("muted", ` — ${clip(promptLabel, 40)}`);
-			text.setText(label);
-			return text;
+			const linkedUrl = typeof url === "string" && url.startsWith("http") ? osc8Link(url, displayUrl) : displayUrl;
+			const extra = [
+				args.format === "json" ? "json" : "",
+				args.links ? "+links" : "",
+				args.prompt || args.objective ? `— ${singleLine(String(args.prompt || args.objective), 40)}` : "",
+			].filter(Boolean).join(" ");
+			return renderCompactCall("Read page", extra ? `${linkedUrl} ${extra}` : linkedUrl, theme, context);
 		},
 
 		renderResult(result: any, options: any, theme: any, context: any) {
+			const state = context?.state as CompactRowState | undefined;
+			const isError = context?.isError === true;
 			const fromSubAgent = typeof result.details?.agent === "string";
-			return renderAgentRun(fromSubAgent ? result : { ...result, details: undefined }, options, theme, context);
+			const raw = result.content?.[0]?.type === "text" ? String(result.content[0].text) : "";
+			const target = state?.headerTarget ?? clip(String(context?.args?.url ?? "..."), 60);
+			return renderCompactResult(
+				{
+					verb: "Read page",
+					target,
+					stat: !isError && raw ? `· ${formatBytesCompact(Buffer.byteLength(raw, "utf8"))}` : undefined,
+					isError,
+					errorText: isError ? raw : undefined,
+					expanded: Boolean(options?.expanded),
+					fullBody: () => renderAgentRun(fromSubAgent ? result : { ...result, details: undefined }, options, theme, context),
+				},
+				theme,
+				context,
+			);
 		},
 	};
 }

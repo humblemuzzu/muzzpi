@@ -35,6 +35,7 @@ import { planToolImages, recordReturnedImages, sessionNote } from "./lib/image-b
 import { crop, load, save } from "./lib/image";
 import { captureWebPage } from "./lib/web-capture";
 import { boxRendererWindowed, textSection, type Excerpt } from "./lib/box-format";
+import { renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
 import { getContainer, getText } from "./lib/tui";
 
 const COLLAPSED_EXCERPTS: Excerpt[] = [{ focus: "head" as const, context: 6 }];
@@ -563,33 +564,43 @@ export function createScreenshotTool(ops: WindowOps = macOS): ToolDefinition {
 		}),
 
 		prepareArguments: prepareScreenshotArguments as any,
+		renderShell: TOOL_SHELL,
 
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const a = (prepareScreenshotArguments(args ?? {}) ?? {}) as ScreenshotArgs;
 			let what = a.list ? "list windows" : String(a.target ?? "").trim() || "main display";
 			if (!a.list && a.region !== undefined) what += ` region ${JSON.stringify(a.region)}`;
-			// Single-line sink: a newline is width-0 to pi-tui and still moves the cursor.
 			what = what.replace(/[\r\n\t\v\f]+/g, " ").slice(0, 60);
-			text.setText(theme.fg("toolTitle", theme.bold("Screenshot ")) + theme.fg("dim", what));
-			return text;
+			if (context?.lastComponent && typeof context.lastComponent.setText === "function") {
+				context.lastComponent.setText(theme.fg("toolTitle", theme.bold("Screenshot ")) + theme.fg("dim", what));
+				return context.lastComponent;
+			}
+			return renderCompactCall("Screenshot", what, theme, context);
 		},
 
-		renderResult(result: any, _opts: { expanded: boolean }, _theme: any, context: any) {
-			const Container = getContainer();
-			const container = context?.lastComponent ?? new Container();
-			container.clear();
-			// pi renders the image blocks itself; this shows the text audit trail.
+		renderResult(result: any, { expanded }: { expanded: boolean }, theme: any, context: any) {
+			const state = context?.state as CompactRowState | undefined;
+			const isError = context?.isError === true;
 			const textBlock = [...(result.content ?? [])].reverse().find((c: any) => c.type === "text");
 			const body = textBlock?.text ?? "(no output)";
-			container.addChild(
-				boxRendererWindowed(() => [textSection(undefined, body)], {
-					collapsed: { excerpts: COLLAPSED_EXCERPTS },
-					expanded: {},
-				}),
+			const dims = body.match(/\d+×\d+/)?.[0];
+			return renderCompactResult(
+				{
+					verb: "Screenshot",
+					target: state?.headerTarget ?? "screen",
+					stat: !isError && dims ? `· ${dims}` : undefined,
+					isError,
+					errorText: isError ? body : undefined,
+					expanded,
+					fullBody: () =>
+						boxRendererWindowed(() => [textSection(undefined, body)], {
+							collapsed: { excerpts: COLLAPSED_EXCERPTS },
+							expanded: {},
+						}, undefined, expanded),
+				},
+				theme,
+				context,
 			);
-			return container;
 		},
 
 		async execute(toolCallId, params: ScreenshotArgs, signal, _onUpdate, ctx) {

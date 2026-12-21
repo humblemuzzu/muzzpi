@@ -4,6 +4,18 @@ import { existsSync } from "node:fs";
 import * as path from "node:path";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 import { COLLAPSED_EXCERPTS, formatBoxesWindowed, normalizeForDisplay, type BoxSection } from "./lib/box-format";
+import {
+	CachedLines,
+	CompactCallLine,
+	errorExcerptLines,
+	formatToolRow,
+	IndentedComponent,
+	isCompactToolView,
+	liveTailLines,
+	singleLine,
+	TOOL_SHELL,
+	type CompactRowState,
+} from "./lib/tool-view";
 import { getText, getContainer } from "./lib/tui";
 import { Type } from "@sinclair/typebox";
 import { withFileLock } from "./lib/mutex";
@@ -374,6 +386,7 @@ export function createBashTool(jobs: BashJobs = new BashJobs()): ToolDefinition 
 		}),
 		outputSchema: bashOutputSchema,
 		prepareArguments: (args: unknown) => clampTimeout(args, maxTimeout) as any,
+		renderShell: TOOL_SHELL,
 
 		renderCall(args: any, theme: any, context: any) {
 			// clock starts here, not on first output: a command can be silent for its
@@ -384,9 +397,6 @@ export function createBashTool(jobs: BashJobs = new BashJobs()): ToolDefinition 
 				startState.endedAt = undefined;
 			}
 
-			const Text = getText();
-			// reuse component to prevent render churn — same object every call
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const cmd = args.cmd || args.command || "...";
 			const timeout = args.timeout;
 			const timeoutSuffix = timeout ? theme.fg("muted", ` (timeout ${timeout}s)`) : "";
@@ -406,13 +416,30 @@ export function createBashTool(jobs: BashJobs = new BashJobs()): ToolDefinition 
 			);
 			if (hidden > 0) rows.push(theme.fg("muted", `  … +${hidden} more (ctrl+o)`));
 
-			text.setText(rows.join("\n"));
-			return text;
+			if (startState) {
+				(startState as CompactRowState).headerVerb = "$";
+				(startState as CompactRowState).headerTarget = singleLine(lines.join(" ; "), 140);
+			}
+
+			if (context?.lastComponent && typeof context.lastComponent.setText === "function") {
+				context.lastComponent.setText(rows.join("\n"));
+				return context.lastComponent;
+			}
+
+			const pad: number = context?.outputPad ?? 1;
+			const callLine = context?.lastComponent instanceof CompactCallLine ? context.lastComponent : new CompactCallLine();
+			if (!context?.expanded && isCompactToolView()) {
+				const oneCmd = singleLine(lines.join(" ; "), 140);
+				callLine.update(formatToolRow("pending", "$", oneCmd, undefined, theme, pad), startState);
+			} else {
+				const prefix = " ".repeat(Math.max(0, pad));
+				callLine.update(rows.map((r) => `${prefix}${r}`).join("\n"), startState);
+			}
+			return callLine;
 		},
 
 		renderResult(result: any, options: { expanded: boolean; isPartial: boolean }, theme: any, context: any) {
 			const Text = getText();
-
 			const Container = getContainer();
 
 			// stamped before the early returns below: a command with no output is
@@ -425,9 +452,6 @@ export function createBashTool(jobs: BashJobs = new BashJobs()): ToolDefinition 
 						state.interval = undefined;
 					}
 				};
-				// a throw in a timer callback is an uncaughtException and pi exits(1)
-				// — see AGENTS.md "deepseek-peak". stop rather than retry, silently.
-				// deadline covers the row being dropped mid-command by /new or /resume.
 				state.deadline = Date.now() + maxTimeout * 1000 + TICKER_SLACK_MS;
 				state.interval = setInterval(() => {
 					try {
@@ -457,34 +481,45 @@ export function createBashTool(jobs: BashJobs = new BashJobs()): ToolDefinition 
 						`${(((state.endedAt ?? Date.now()) - state.startedAt) / 1000).toFixed(1)}s`;
 			const noOutput = timing ? `(no output) ${timing}` : "(no output)";
 
-			// REUSE: same container every call for final expanded/collapsed rerenders
 			const container = context?.lastComponent ?? new Container();
 			container.clear();
 
 			const content = result.content?.[0];
-			if (!content || content.type !== "text") {
-				container.addChild(new Text(theme.fg("dim", noOutput), 0, 0));
-				return container;
-			}
-
-			// strip `$ command\n\n` prefix — renderCall already shows it
-			let text: string = content.text;
+			let text = content?.type === "text" ? (content.text as string) : "";
 			if (text.startsWith("$ ")) {
 				const sep = text.indexOf("\n\n");
-				if (sep !== -1) {
-					text = text.slice(sep + 2);
-				}
+				if (sep !== -1) text = text.slice(sep + 2);
 			}
-
-			// safety net: sanitize again in case any sequences survived handleData
 			text = sanitizeForDisplay(text);
 
-			if (!text || text === "(no output)") {
-				container.addChild(new Text(theme.fg("dim", noOutput), 0, 0));
+			const pad: number = context?.outputPad ?? 1;
+			const compact = !options.expanded && isCompactToolView();
+
+			if (compact) {
+				(state as CompactRowState).completed = true;
+				const cmdRaw = context?.args?.cmd || context?.args?.command || state.headerTarget || "...";
+				const cmdTarget = singleLine(String(cmdRaw), 140);
+				const status = options.isPartial ? "pending" : job ? "running" : context?.isError ? "error" : "ok";
+				const emptyOut = !text || text === "(no output)";
+				const statParts = [emptyOut && !options.isPartial ? "(no output)" : "", timing].filter(Boolean);
+				const stat = statParts.length > 0 ? `· ${statParts.join(" · ")}` : undefined;
+				const lines = [formatToolRow(status, "$", cmdTarget, stat, theme, pad)];
+				if (options.isPartial && text && text !== "(no output)") {
+					lines.push(...liveTailLines(text, theme, pad, 5));
+				} else if (context?.isError && text && text !== "(no output)") {
+					lines.push(...errorExcerptLines(text, theme, pad, 4));
+				}
+				container.addChild(new CachedLines(lines));
 				return container;
 			}
 
-			container.addChild(outputBox(text, options.expanded, timing ? [timing] : undefined, theme));
+			(state as CompactRowState).completed = false;
+			if (!text || text === "(no output)") {
+				container.addChild(new Text(`${" ".repeat(Math.max(0, pad))}${theme.fg("dim", noOutput)}`, 0, 0));
+				return container;
+			}
+
+			container.addChild(new IndentedComponent(outputBox(text, options.expanded, timing ? [timing] : undefined, theme), pad));
 			return container;
 		},
 

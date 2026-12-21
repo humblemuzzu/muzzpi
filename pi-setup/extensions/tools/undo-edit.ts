@@ -28,6 +28,8 @@ import {
 	simpleDiff,
 	type FileChange,
 } from "./lib/file-tracker";
+import { boxRendererWindowed, COLLAPSED_EXCERPTS, textSection } from "./lib/box-format";
+import { compactPath, renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
 import { withFileLock } from "./lib/mutex";
 import { resolveWithVariants } from "./read";
 import { osc8Link, renderBoxedText } from "./lib/box-format";
@@ -104,18 +106,38 @@ export function createUndoEditTool(): ToolDefinition {
 			),
 		}),
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const filePath = args.path || "...";
-			const home = os.homedir();
-			const shortened = filePath.startsWith(home) ? `~${filePath.slice(home.length)}` : filePath;
-			const linked = filePath.startsWith("/") ? osc8Link(`file://${filePath}`, shortened) : shortened;
-			text.setText(theme.fg("toolTitle", theme.bold("Undo ")) + theme.fg("dim", linked));
-			return text;
+			const shortened = compactPath(filePath, context?.cwd);
+			const linked = typeof filePath === "string" && filePath.startsWith("/") ? osc8Link(`file://${filePath}`, shortened) : shortened;
+			return renderCompactCall("Undo", linked, theme, context);
 		},
 
-		renderResult: renderBoxedText,
+		renderResult(result: any, { expanded }: { expanded: boolean }, theme: any, context: any) {
+			const state = context?.state as CompactRowState | undefined;
+			const raw = result.content?.[0]?.type === "text" ? String(result.content[0].text) : "";
+			const isError = context?.isError === true;
+			return renderCompactResult(
+				{
+					verb: "Undo",
+					target: state?.headerTarget ?? compactPath(context?.args?.path, context?.cwd),
+					isError,
+					errorText: isError ? raw : undefined,
+					expanded,
+					fullBody: () =>
+						boxRendererWindowed(
+							() => [textSection(undefined, raw || "(no output)")],
+							{ collapsed: { excerpts: COLLAPSED_EXCERPTS }, expanded: {} },
+							undefined,
+							expanded,
+						),
+				},
+				theme,
+				context,
+			);
+		},
 
 		async execute(_toolCallId, params: any, _signal, _onUpdate, ctx) {
 			const resolved = resolveWithVariants(params.path, ctx.cwd);
@@ -406,18 +428,38 @@ export function createRedoEditTool(): ToolDefinition {
 			),
 		}),
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const filePath = args.path || "...";
-			const home = os.homedir();
-			const shortened = filePath.startsWith(home) ? `~${filePath.slice(home.length)}` : filePath;
-			const linked = filePath.startsWith("/") ? osc8Link(`file://${filePath}`, shortened) : shortened;
-			text.setText(theme.fg("toolTitle", theme.bold("Redo ")) + theme.fg("dim", linked));
-			return text;
+			const shortened = compactPath(filePath, context?.cwd);
+			const linked = typeof filePath === "string" && filePath.startsWith("/") ? osc8Link(`file://${filePath}`, shortened) : shortened;
+			return renderCompactCall("Redo", linked, theme, context);
 		},
 
-		renderResult: renderBoxedText,
+		renderResult(result: any, { expanded }: { expanded: boolean }, theme: any, context: any) {
+			const state = context?.state as CompactRowState | undefined;
+			const raw = result.content?.[0]?.type === "text" ? String(result.content[0].text) : "";
+			const isError = context?.isError === true;
+			return renderCompactResult(
+				{
+					verb: "Redo",
+					target: state?.headerTarget ?? compactPath(context?.args?.path, context?.cwd),
+					isError,
+					errorText: isError ? raw : undefined,
+					expanded,
+					fullBody: () =>
+						boxRendererWindowed(
+							() => [textSection(undefined, raw || "(no output)")],
+							{ collapsed: { excerpts: COLLAPSED_EXCERPTS }, expanded: {} },
+							undefined,
+							expanded,
+						),
+				},
+				theme,
+				context,
+			);
+		},
 
 		async execute(_toolCallId, params: any, _signal, _onUpdate, ctx) {
 			const resolved = resolveWithVariants(params.path, ctx.cwd);

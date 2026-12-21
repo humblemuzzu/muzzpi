@@ -11,6 +11,7 @@
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 import { normalizeForDisplay } from "./lib/box-format";
+import { TOOL_SHELL } from "./lib/tool-view";
 import {
 	type ChoiceAnswer,
 	type ChoiceAnswers,
@@ -197,7 +198,8 @@ function result(text: string, details: AskDetails, terminate = false) {
 
 function reuseText(context: any, text: string) {
 	const Text = getText();
-	const component = context?.lastComponent instanceof Text ? context.lastComponent : new Text("", 0, 0);
+	const pad: number = context?.outputPad ?? 1;
+	const component = context?.lastComponent instanceof Text ? context.lastComponent : new Text("", pad, 0);
 	if (component.text !== text) component.setText(text);
 	return component;
 }
@@ -265,6 +267,8 @@ export function createAskTool(events?: Events): ToolDefinition {
 			if (!answers) return result(DISMISSED, { questions, outcome: "dismissed" }, true);
 			return result(formatAnswers(questions, answers), { questions, answers, outcome: "answered" });
 		},
+
+		renderShell: TOOL_SHELL,
 
 		renderCall(args: any, theme: any, context: any) {
 			const questions: AskQuestion[] = Array.isArray(args?.questions) ? args.questions : [];

@@ -11,6 +11,7 @@ import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 import { Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { type BoxSection, type Excerpt, boxRendererWindowed } from "./lib/box-format";
+import { renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
 import { type BranchResult, branchesOf, createSlicer, defaultSessionIndex, type SessionIndex } from "./lib/session-index";
 
 const MAX_RESULTS = 50;
@@ -332,43 +333,51 @@ export function createSearchSessionsTool(index: SessionIndex = defaultSessionInd
       } as any;
     },
 
-    renderCall(args: any, theme: any) {
+    renderShell: TOOL_SHELL,
+
+    renderCall(args: any, theme: any, context: any) {
       const parts: string[] = [];
       if (args.keyword) parts.push(args.keyword);
       if (args.file) parts.push(`file:${args.file}`);
       if (args.after) parts.push(`after:${args.after}`);
       if (args.before) parts.push(`before:${args.before}`);
       if (args.workspace) parts.push(`ws:${args.workspace}`);
-      const preview = parts.join(" ") || "...";
-      return new Text(
-        theme.fg("toolTitle", theme.bold("search_sessions ")) +
-          theme.fg("dim", preview),
-        0,
-        0,
-      );
+      return renderCompactCall("Search sessions", parts.join(" ") || "...", theme, context);
     },
 
     renderResult(
       result: any,
       { expanded }: { expanded: boolean },
-      _theme: any,
+      theme: any,
+      context: any,
     ) {
+      const state = context?.state as CompactRowState | undefined;
+      const isError = context?.isError === true;
       const sections: BoxSection[] | undefined = result.details?.resultSections;
-      if (!sections?.length)
-        return new Text(result.content?.[0]?.text ?? "(no output)", 0, 0);
-
+      const raw = result.content?.[0]?.text ?? "(no output)";
       const truncated: number = result.details?.truncated ?? 0;
-      const notices =
-        truncated > 0 ? [`${truncated} sessions omitted`] : undefined;
-
-      return boxRendererWindowed(
-        () => sections,
+      const notices = truncated > 0 ? [`${truncated} sessions omitted`] : undefined;
+      const count = sections?.length ?? 0;
+      return renderCompactResult(
         {
-          collapsed: { maxSections: 3, excerpts: COLLAPSED_EXCERPTS },
-          expanded: {},
+          verb: "Search sessions",
+          target: state?.headerTarget ?? "...",
+          stat: isError ? undefined : `· ${count} ${count === 1 ? "session" : "sessions"}`,
+          isError,
+          errorText: isError ? raw : undefined,
+          expanded,
+          fullBody: () =>
+            sections?.length
+              ? boxRendererWindowed(
+                  () => sections,
+                  { collapsed: { maxSections: 3, excerpts: COLLAPSED_EXCERPTS }, expanded: {} },
+                  notices,
+                  expanded,
+                )
+              : new Text(raw, 0, 0),
         },
-        notices,
-        expanded,
+        theme,
+        context,
       );
     },
   };

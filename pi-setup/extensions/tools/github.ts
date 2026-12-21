@@ -25,7 +25,8 @@ import {
 	addLineNumbers,
 	truncate,
 } from "./lib/github";
-import { boxRendererWindowed, osc8Link, COLLAPSED_EXCERPTS, renderBoxedText, type BoxSection, type BoxLine } from "./lib/box-format";
+import { boxRendererWindowed, osc8Link, COLLAPSED_EXCERPTS, textSection, type BoxSection, type BoxLine } from "./lib/box-format";
+import { countLines, renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
 import { getText, getContainer } from "./lib/tui";
 import { resolveParam } from "./lib/params";
 
@@ -106,6 +107,38 @@ function requireRepository(
 	};
 }
 
+function renderGithubCompactResult(verb: string, numbered = false) {
+	return (result: any, { expanded }: { expanded: boolean }, theme: any, context: any) => {
+		const state = context?.state as CompactRowState | undefined;
+		const isError = context?.isError === true;
+		const raw = result.content?.[0]?.type === "text" ? String(result.content[0].text) : "";
+		const n = raw ? countLines(raw) : 0;
+		return renderCompactResult(
+			{
+				verb,
+				target: state?.headerTarget ?? String(result.details?.header ?? "..."),
+				stat: !isError && n > 0 ? `· ${n} ${n === 1 ? "line" : "lines"}` : undefined,
+				isError,
+				errorText: isError ? raw : undefined,
+				expanded,
+				fullBody: () => {
+					if (numbered) {
+						const parsed: BoxLine[] = raw.split("\n").map((line: string) => {
+							const m = line.match(/^(\s*\d+): (.*)$/);
+							if (m) return { gutter: m[1].trim(), text: m[2], highlight: true };
+							return { text: line, highlight: true };
+						});
+						return boxRendererWindowed(() => [{ blocks: [{ lines: parsed }] }], { collapsed: { excerpts: COLLAPSED_EXCERPTS }, expanded: {} }, undefined, expanded);
+					}
+					return boxRendererWindowed(() => [textSection(undefined, raw || "(no output)")], { collapsed: { excerpts: COLLAPSED_EXCERPTS }, expanded: {} }, undefined, expanded);
+				},
+			},
+			theme,
+			context,
+		);
+	};
+}
+
 // --- read_github ---
 
 export function createReadGithubTool(): ToolDefinition {
@@ -159,43 +192,18 @@ export function createReadGithubTool(): ToolDefinition {
 			}
 		},
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const path = args.path || "...";
 			const repo = args.repository ? args.repository.replace(/^https?:\/\/github\.com\//, "") : "";
 			const display = `${repo}/${path}`;
 			const url = args.repository ? `${args.repository.replace(/\/$/, "")}/blob/HEAD/${path}` : "";
 			const linked = url ? osc8Link(url, display) : display;
-			text.setText(theme.fg("toolTitle", theme.bold("read_github ")) + theme.fg("dim", linked));
-			return text;
+			return renderCompactCall("GitHub read", linked, theme, context);
 		},
 
-		renderResult(result: any, _opts: { expanded: boolean }, _theme: any, context: any) {
-			const Container = getContainer();
-			const container = context?.lastComponent ?? new Container();
-			container.clear();
-			const content = result.content?.[0];
-			if (!content || content.type !== "text") {
-				container.addChild(new Text("(no output)", 0, 0));
-				return container;
-			}
-
-			// parse numbered lines into BoxLine[] with gutters
-			const parsed: BoxLine[] = content.text.split("\n").map((line: string) => {
-				const m = line.match(/^(\s*\d+): (.*)$/);
-				if (m) return { gutter: m[1].trim(), text: m[2], highlight: true };
-				return { text: line, highlight: true };
-			});
-
-			const section: BoxSection = { blocks: [{ lines: parsed }] };
-			const renderer = boxRendererWindowed(
-				() => [section],
-				{ collapsed: { excerpts: COLLAPSED_EXCERPTS }, expanded: {} },
-			);
-			container.addChild(renderer);
-			return container;
-		},
+		renderResult: renderGithubCompactResult("GitHub read", true),
 	};
 }
 
@@ -293,17 +301,16 @@ export function createSearchGithubTool(): ToolDefinition {
 			}
 		},
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const pattern = args.pattern || "...";
 			const repo = args.repository ? args.repository.replace(/^https?:\/\/github\.com\//, "") : "";
 			const linkedRepo = args.repository ? osc8Link(args.repository, repo) : repo;
-			text.setText(theme.fg("toolTitle", theme.bold("search_github ")) + theme.fg("dim", `/${pattern}/ in ${linkedRepo}`));
-			return text;
+			return renderCompactCall("GitHub search", `/${pattern}/ in ${linkedRepo}`, theme, context);
 		},
 
-		renderResult: renderBoxedText,
+		renderResult: renderGithubCompactResult("GitHub search"),
 	};
 }
 
@@ -348,19 +355,18 @@ export function createListDirectoryGithubTool(): ToolDefinition {
 			}
 		},
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const path = args.path || "/";
 			const repo = args.repository ? args.repository.replace(/^https?:\/\/github\.com\//, "") : "";
 			const display = `${repo}/${path}`;
 			const url = args.repository ? `${args.repository.replace(/\/$/, "")}/tree/HEAD/${path}` : "";
 			const linked = url ? osc8Link(url, display) : display;
-			text.setText(theme.fg("toolTitle", theme.bold("list_directory_github ")) + theme.fg("dim", linked));
-			return text;
+			return renderCompactCall("GitHub ls", linked, theme, context);
 		},
 
-		renderResult: renderBoxedText,
+		renderResult: renderGithubCompactResult("GitHub ls"),
 	};
 }
 
@@ -424,15 +430,14 @@ export function createListRepositoriesTool(): ToolDefinition {
 			}
 		},
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const query = args.pattern || args.organization || "...";
-			text.setText(theme.fg("toolTitle", theme.bold("list_repositories ")) + theme.fg("dim", query));
-			return text;
+			return renderCompactCall("GitHub repos", query, theme, context);
 		},
 
-		renderResult: renderBoxedText,
+		renderResult: renderGithubCompactResult("GitHub repos"),
 	};
 }
 
@@ -502,17 +507,16 @@ export function createGlobGithubTool(): ToolDefinition {
 			}
 		},
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const pattern = args.filePattern || args.pattern || "...";
 			const repo = args.repository ? args.repository.replace(/^https?:\/\/github\.com\//, "") : "";
 			const linkedRepo = args.repository ? osc8Link(args.repository, repo) : repo;
-			text.setText(theme.fg("toolTitle", theme.bold("glob_github ")) + theme.fg("dim", `${pattern} in ${linkedRepo}`));
-			return text;
+			return renderCompactCall("GitHub glob", `${pattern} in ${linkedRepo}`, theme, context);
 		},
 
-		renderResult: renderBoxedText,
+		renderResult: renderGithubCompactResult("GitHub glob"),
 	};
 }
 
@@ -613,17 +617,16 @@ export function createCommitSearchTool(): ToolDefinition {
 			}
 		},
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const repo = args.repository ? args.repository.replace(/^https?:\/\/github\.com\//, "") : "...";
 			const linkedRepo = args.repository ? osc8Link(args.repository, repo) : repo;
 			const query = args.query || args.author || "";
-			text.setText(theme.fg("toolTitle", theme.bold("commit_search ")) + theme.fg("dim", `${linkedRepo} ${query}`.trim()));
-			return text;
+			return renderCompactCall("GitHub commits", `${linkedRepo} ${query}`.trim(), theme, context);
 		},
 
-		renderResult: renderBoxedText,
+		renderResult: renderGithubCompactResult("GitHub commits"),
 	};
 }
 
@@ -684,17 +687,16 @@ export function createDiffTool(): ToolDefinition {
 			}
 		},
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const repo = args.repository ? args.repository.replace(/^https?:\/\/github\.com\//, "") : "...";
 			const linkedRepo = args.repository ? osc8Link(args.repository, repo) : repo;
 			const range = `${args.base || "?"}...${args.head || "?"}`;
-			text.setText(theme.fg("toolTitle", theme.bold("diff ")) + theme.fg("dim", `${linkedRepo} ${range}`));
-			return text;
+			return renderCompactCall("GitHub diff", `${linkedRepo} ${range}`, theme, context);
 		},
 
-		renderResult: renderBoxedText,
+		renderResult: renderGithubCompactResult("GitHub diff"),
 	};
 }
 

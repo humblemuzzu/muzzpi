@@ -12,6 +12,7 @@ import { stripFrontmatter, type Skill, type ToolDefinition } from "@mariozechner
 import { Type } from "@sinclair/typebox";
 import { Text } from "@mariozechner/pi-tui";
 import { boxRendererWindowed, textSection, COLLAPSED_EXCERPTS } from "./lib/box-format";
+import { formatBytesCompact, renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
 import { getText, getContainer } from "./lib/tui";
 
 /** every file in the skill directory except SKILL.md, for the <skill_files> block. */
@@ -61,12 +62,10 @@ export function createSkillTool(getSkills: () => readonly Skill[]): ToolDefiniti
 			}),
 		}),
 
+		renderShell: TOOL_SHELL,
+
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
-			const name = args.name || "...";
-			text.setText(theme.fg("dim", "using ") + theme.fg("toolTitle", theme.bold(name)) + theme.fg("dim", " skill"));
-			return text;
+			return renderCompactCall("Skill", String(args.name || "..."), theme, context);
 		},
 
 		async execute(_toolCallId, params) {
@@ -110,26 +109,31 @@ export function createSkillTool(getSkills: () => readonly Skill[]): ToolDefiniti
 			} as any;
 		},
 
-		renderResult(result: any, _opts: { expanded: boolean }, _theme: any, context: any) {
-			const Container = getContainer();
-			const container = context?.lastComponent ?? new Container();
-			container.clear();
+		renderResult(result: any, { expanded }: { expanded: boolean }, theme: any, context: any) {
+			const state = context?.state as CompactRowState | undefined;
 			const content = result.content?.[0];
-			if (!content || content.type !== "text") {
-				container.addChild(new Text("(no output)", 0, 0));
-				return container;
-			}
-			const renderer = content.text.startsWith("<loaded_skill")
-				? boxRendererWindowed(
-						() => [textSection(undefined, "skill loaded", true)],
-						{ collapsed: {}, expanded: {} },
-					)
-				: boxRendererWindowed(
-						() => [textSection(undefined, content.text)],
-						{ collapsed: { excerpts: COLLAPSED_EXCERPTS }, expanded: {} },
-					);
-			container.addChild(renderer);
-			return container;
+			const raw = content?.type === "text" ? String(content.text) : "";
+			const isError = context?.isError === true;
+			const name = result.details?.header ?? state?.headerTarget ?? String(context?.args?.name ?? "...");
+			return renderCompactResult(
+				{
+					verb: "Skill",
+					target: name,
+					stat: !isError && raw ? `· ${formatBytesCompact(Buffer.byteLength(raw, "utf8"))}` : undefined,
+					isError,
+					errorText: isError ? raw : undefined,
+					expanded,
+					fullBody: () =>
+						boxRendererWindowed(
+							() => [textSection(undefined, raw.startsWith("<loaded_skill") ? "skill loaded" : raw || "(no output)", raw.startsWith("<loaded_skill"))],
+							{ collapsed: { excerpts: COLLAPSED_EXCERPTS }, expanded: {} },
+							undefined,
+							expanded,
+						),
+				},
+				theme,
+				context,
+			);
 		},
 	};
 }

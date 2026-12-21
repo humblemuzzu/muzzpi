@@ -15,6 +15,7 @@ import { getAgentDir, type ToolDefinition } from "@mariozechner/pi-coding-agent"
 import { Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { boxRendererWindowed, osc8Link, type BoxSection, type Excerpt } from "./lib/box-format";
+import { renderCompactCall, renderCompactResult, singleLine, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
 import { getEnabledExtensionConfig, type ExtensionConfigSchema } from "./lib/config";
 import { stringList } from "./lib/params";
 import { withPromptPatch } from "./lib/prompt-patch";
@@ -613,33 +614,42 @@ export function createXSearchTool(config: XSearchExtConfig = X_CONFIG_DEFAULTS, 
 			return { content: [{ type: "text" as const, text: `${body}\n\n${trailer(details!).map((l) => `[${l}]`).join("\n")}` }], details: details! };
 		},
 
-		renderCall(args: any, theme: any) {
+		renderShell: TOOL_SHELL,
+
+		renderCall(args: any, theme: any, context: any) {
 			const kind = args.kind && args.kind !== "posts" ? `${args.kind} ` : "";
-			const query = String(args.query ?? "...");
-			let text = theme.fg("toolTitle", theme.bold("x_search ")) + theme.fg("dim", `${kind}${query.length > 70 ? `${query.slice(0, 70)}...` : query}`);
-			const filters = [
-				...stringList(args.handles).map((h) => `@${handle(h)}`),
-				...stringList(args.exclude_handles).map((h) => `-@${handle(h)}`),
-				args.from_date && `from ${args.from_date}`,
-				args.to_date && `to ${args.to_date}`,
-				args.sort === "top" && "top",
-			].filter(Boolean);
-			if (filters.length) text += theme.fg("muted", ` · ${filters.join(" ")}`);
-			return new Text(text, 0, 0);
+			const query = singleLine(`${kind}${String(args.query ?? "...")}`, 80);
+			return renderCompactCall("X search", query, theme, context);
 		},
 
-		renderResult(result: any, { expanded }: { expanded: boolean }) {
+		renderResult(result: any, { expanded }: { expanded: boolean }, theme: any, context: any) {
+			const state = context?.state as CompactRowState | undefined;
+			const isError = context?.isError === true;
 			const details = result.details as XSearchDetails | undefined;
 			const sections = details?.resultSections;
-			if (!details || !sections?.length) {
-				const text = result.content?.[0];
-				return new Text(text?.type === "text" ? text.text : "(no output)", 0, 0);
-			}
-			return boxRendererWindowed(
-				() => sections,
-				{ collapsed: { maxSections: 3, excerpts: COLLAPSED_EXCERPTS }, expanded: {} },
-				trailer(details),
-				expanded,
+			const raw = result.content?.[0]?.type === "text" ? String(result.content[0].text) : "";
+			const target = state?.headerTarget ?? singleLine(String(context?.args?.query ?? "..."), 80);
+			const stat = !isError && sections ? `· ${sections.length} ${sections.length === 1 ? "result" : "results"}` : undefined;
+			return renderCompactResult(
+				{
+					verb: "X search",
+					target,
+					stat,
+					isError,
+					errorText: isError ? raw : undefined,
+					expanded,
+					fullBody: () =>
+						sections?.length && details
+							? boxRendererWindowed(
+									() => sections,
+									{ collapsed: { maxSections: 3, excerpts: COLLAPSED_EXCERPTS }, expanded: {} },
+									trailer(details),
+									expanded,
+								)
+							: new Text(raw || "(no output)", 0, 0),
+				},
+				theme,
+				context,
 			);
 		},
 	};

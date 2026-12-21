@@ -9,6 +9,7 @@ import { getAgentDir, type ToolDefinition } from "@mariozechner/pi-coding-agent"
 import { Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { boxRendererWindowed, osc8Link, type BoxSection, type Excerpt } from "./lib/box-format";
+import { renderCompactCall, renderCompactResult, singleLine, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
 import { getEnabledExtensionConfig, type ExtensionConfigSchema } from "./lib/config";
 import { stringList } from "./lib/params";
 import { argumentPreparer } from "./lib/tool-args";
@@ -419,35 +420,42 @@ export function createWebSearchTool(config: WebSearchExtConfig = CONFIG_DEFAULTS
 			return { content: [{ type: "text" as const, text: `${text}\n\n${trailer}` }], details };
 		},
 
-		renderCall(args: any, theme: any) {
-			const objective = String(args.objective ?? "...");
-			const short = objective.length > 70 ? `${objective.slice(0, 70)}...` : objective;
-			let text = theme.fg("toolTitle", theme.bold("web_search ")) + theme.fg("dim", short);
-			const queries = stringList(args.search_queries);
-			if (queries.length) text += theme.fg("muted", ` [${queries.join(", ")}]`);
-			const filters = [
-				...stringList(args.include_domains).map((d) => `site:${d}`),
-				...stringList(args.exclude_domains).map((d) => `-site:${d}`),
-				args.freshness && `past ${args.freshness}`,
-				args.mode && args.mode !== config.defaultMode && args.mode,
-			].filter(Boolean);
-			if (filters.length) text += theme.fg("muted", ` · ${filters.join(" ")}`);
-			return new Text(text, 0, 0);
+		renderShell: TOOL_SHELL,
+
+		renderCall(args: any, theme: any, context: any) {
+			const objective = singleLine(String(args.objective ?? "..."), 80);
+			return renderCompactCall("Web search", objective, theme, context);
 		},
 
-		renderResult(result: any, { expanded }: { expanded: boolean }) {
+		renderResult(result: any, { expanded }: { expanded: boolean }, theme: any, context: any) {
+			const state = context?.state as CompactRowState | undefined;
+			const isError = context?.isError === true;
 			const details = result.details as WebSearchDetails | undefined;
 			const sections = details?.resultSections;
-			if (!details || !sections?.length) {
-				const text = result.content?.[0];
-				return new Text(text?.type === "text" ? text.text : "(no output)", 0, 0);
-			}
-			const notices = [sourceLine(details.attempts, providers, details.credits), ...details.notes];
-			return boxRendererWindowed(
-				() => sections,
-				{ collapsed: { maxSections: 3, excerpts: COLLAPSED_EXCERPTS }, expanded: {} },
-				notices,
-				expanded,
+			const raw = result.content?.[0]?.type === "text" ? String(result.content[0].text) : "";
+			const target = state?.headerTarget ?? singleLine(String(context?.args?.objective ?? "..."), 80);
+			const stat = !isError && sections ? `· ${sections.length} ${sections.length === 1 ? "result" : "results"}` : undefined;
+			const notices = details ? [sourceLine(details.attempts, providers, details.credits), ...details.notes] : undefined;
+			return renderCompactResult(
+				{
+					verb: "Web search",
+					target,
+					stat,
+					isError,
+					errorText: isError ? raw : undefined,
+					expanded,
+					fullBody: () =>
+						sections?.length
+							? boxRendererWindowed(
+									() => sections,
+									{ collapsed: { maxSections: 3, excerpts: COLLAPSED_EXCERPTS }, expanded: {} },
+									notices,
+									expanded,
+								)
+							: new Text(raw || "(no output)", 0, 0),
+				},
+				theme,
+				context,
 			);
 		},
 	};

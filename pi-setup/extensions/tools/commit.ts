@@ -10,7 +10,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
-import { renderBoxedText } from "./lib/box-format";
+import { boxRendererWindowed, COLLAPSED_EXCERPTS, textSection } from "./lib/box-format";
+import { renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
 import { withProcessLock } from "./lib/file-lock";
 import { gitEnv } from "./lib/git";
 import { stringList } from "./lib/params";
@@ -157,19 +158,42 @@ export function createCommitTool(): ToolDefinition {
 		}),
 
 		prepareArguments: prepareCommitArguments as any,
+		renderShell: TOOL_SHELL,
 
 		renderCall(args: any, theme: any, context: any) {
-			const Text = getText();
-			const text = context?.lastComponent ?? new Text("", 0, 0);
 			const subject = typeof args.message === "string" ? args.message.split("\n")[0] : "...";
 			const count = stringList(args.files).length;
-			const scope = count > 0 ? ` (${count} file${count === 1 ? "" : "s"})` : " (staged)";
-			const title = args.push ? "Commit & push " : "Commit ";
-			text.setText(theme.fg("toolTitle", theme.bold(title)) + theme.fg("dim", `${subject}${scope}`));
-			return text;
+			const scope = count > 0 ? `(${count} file${count === 1 ? "" : "s"})` : "(staged)";
+			const verb = args.push ? "Commit & push" : "Commit";
+			return renderCompactCall(verb, subject, theme, context, scope);
 		},
 
-		renderResult: renderBoxedText,
+		renderResult(result: any, { expanded }: { expanded: boolean }, theme: any, context: any) {
+			const state = context?.state as CompactRowState | undefined;
+			const raw = result.content?.[0]?.type === "text" ? String(result.content[0].text) : "";
+			const isError = context?.isError === true;
+			const firstLine = raw.split("\n")[0] ?? "";
+			const sha = firstLine.match(/^Committed\s+([0-9a-f]{7,12})\b/)?.[1];
+			const target = state?.headerTarget ?? firstLine;
+			return renderCompactResult(
+				{
+					verb: state?.headerVerb ?? "Commit",
+					target: sha ? `${sha} ${target}` : target,
+					isError,
+					errorText: isError ? raw : undefined,
+					expanded,
+					fullBody: () =>
+						boxRendererWindowed(
+							() => [textSection(undefined, raw || "(no output)")],
+							{ collapsed: { excerpts: COLLAPSED_EXCERPTS }, expanded: {} },
+							undefined,
+							expanded,
+						),
+				},
+				theme,
+				context,
+			);
+		},
 
 		async execute(_toolCallId, params: any, _signal, _onUpdate, ctx) {
 			const message = typeof params.message === "string" ? params.message.trim() : "";

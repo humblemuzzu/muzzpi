@@ -27,7 +27,7 @@ import { Container, Text, truncateToWidth, visibleWidth as tuiVisibleWidth } fro
 import { windowItems, type Excerpt } from "./show";
 
 const DIM = "\x1b[2m";
-const RST = "\x1b[0m";
+const DIM_OFF = "\x1b[22m";
 
 // --- display width normalization ---
 //
@@ -350,7 +350,7 @@ export function formatBoxesWindowed(
 		// header (omitted for headless sections)
 		if (section.header != null) {
 			out.push(
-				clamp(`${DIM}╭─[${RST}${flattenToSingleLine(normalizeForDisplay(section.header))}${DIM}]${RST}`),
+				clamp(`${DIM}╭─[${DIM_OFF}${flattenToSingleLine(normalizeForDisplay(section.header))}${DIM}]${DIM_OFF}`),
 			);
 		}
 
@@ -359,7 +359,7 @@ export function formatBoxesWindowed(
 		for (let bi = 0; bi < section.blocks.length; bi++) {
 			// gap marker between blocks
 			if (bi > 0) {
-				out.push(gw > 0 ? `${DIM}${pad} ·${RST}` : `${DIM}·${RST}`);
+				out.push(gw > 0 ? `${DIM}${pad} ·${DIM_OFF}` : `${DIM}·${DIM_OFF}`);
 			}
 
 			// expand to visual lines at content width
@@ -382,19 +382,19 @@ export function formatBoxesWindowed(
 			for (const vl of windowed.items) {
 				if (vl.isElision) {
 					const prefix = gw > 0 ? `${pad} ` : "";
-					out.push(`${DIM}${prefix}${vl.text}${RST}`);
+					out.push(`${DIM}${prefix}${vl.text}${DIM_OFF}`);
 				} else if (gw > 0) {
 					const gutter = vl.gutter.padStart(gw);
 					if (vl.highlight) {
-						out.push(clamp(`${gutter} ${DIM}│${RST} ${vl.text}`));
+						out.push(clamp(`${gutter} ${DIM}│${DIM_OFF} ${vl.text}`));
 					} else {
-						out.push(clamp(`${DIM}${gutter} │ ${vl.text}${RST}`));
+						out.push(clamp(`${DIM}${gutter} │ ${vl.text}${DIM_OFF}`));
 					}
 				} else {
 					if (vl.highlight) {
-						out.push(clamp(`${DIM}│${RST} ${vl.text}`));
+						out.push(clamp(`${DIM}│${DIM_OFF} ${vl.text}`));
 					} else {
-						out.push(clamp(`${DIM}│ ${vl.text}${RST}`));
+						out.push(clamp(`${DIM}│ ${vl.text}${DIM_OFF}`));
 					}
 				}
 			}
@@ -406,18 +406,18 @@ export function formatBoxesWindowed(
 		// contexts (sub-agent trees, indented panels) where the available width
 		// can be smaller than the chrome. an unclamped "constant" line is
 		// exactly how a hardcoded string becomes an uncaughtException.
-		out.push(clamp(`${DIM}╰${"─".repeat(4)}${RST}`));
+		out.push(clamp(`${DIM}╰${"─".repeat(4)}${DIM_OFF}`));
 	}
 
 	// section elision
 	if (sections.length > maxSections) {
 		const rem = sections.length - maxSections;
-		out.push(`${DIM}… ${rem} more${RST}`);
+		out.push(`${DIM}… ${rem} more${DIM_OFF}`);
 	}
 
 	if (notices?.length) {
 		out.push("");
-		out.push(clamp(`${DIM}[${flattenToSingleLine(normalizeForDisplay(notices.join(". ")))}]${RST}`));
+		out.push(clamp(`${DIM}[${flattenToSingleLine(normalizeForDisplay(notices.join(". ")))}]${DIM_OFF}`));
 	}
 
 	return out.join("\n");

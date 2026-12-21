@@ -21,15 +21,24 @@ function rendersFromCache(component: { render(width: number): readonly string[];
 }
 
 describe("transcript rows render once per width", () => {
-	test("edit/write diff box", () => {
+	test("edit/write diff row (compact and expanded)", () => {
 		const diff = "--- a.ts\n+++ a.ts\n@@ -1,3 +1,3 @@\n const a = 1;\n-const b = 2;\n+const b = 3;\n const c = 4;\n";
-		const container = renderChangeResult(
+		const compact = renderChangeResult(
 			{ details: { changes: [{ path: "/tmp/a.ts", kind: "modified", diff }] } },
 			{ expanded: false },
 			theme,
 			{ cwd: "/tmp" },
 		);
-		const box = container.children.at(-1);
+		rendersFromCache(compact.children[0]);
+		expect(compact.render(120)[0]).toContain("a.ts");
+
+		const expanded = renderChangeResult(
+			{ details: { changes: [{ path: "/tmp/a.ts", kind: "modified", diff }] } },
+			{ expanded: true },
+			theme,
+			{ cwd: "/tmp" },
+		);
+		const box = expanded.children.at(-1)!;
 		rendersFromCache(box);
 		expect(box.render(120).some((line: string) => line.includes("+const b = 3;"))).toBe(true);
 	});
