@@ -257,9 +257,13 @@ describe("read_web_page sub-agent input", () => {
 });
 
 describe("read_web_page rendering", () => {
-	test("a plain read renders its text, not an agent tree", async () => {
+	test("a plain read renders a compact row collapsed and its text (not an agent tree) expanded", async () => {
 		const r = await call({ url: "https://docs.test/" });
-		const lines = tool.renderResult(r, { expanded: false }, plainTheme, {}).render(120).join("\n");
-		expect(lines).toContain("Hello, see [next](https://docs.test/next).");
+		const state = {};
+		const collapsedComp = tool.renderResult(r, { expanded: false }, plainTheme, { state });
+		const collapsed = collapsedComp.render(120).join("\n");
+		expect(collapsed).toContain("Read page");
+		const expanded = tool.renderResult(r, { expanded: true }, plainTheme, { state, lastComponent: collapsedComp }).render(120).join("\n");
+		expect(expanded).toContain("Hello, see [next](https://docs.test/next).");
 	});
 });

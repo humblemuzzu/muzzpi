@@ -358,7 +358,7 @@ function ${save}() {
 
 const TOOL_GROUP_CODE = `
 // LOCAL PATCH (muzzpi): ToolGroupComponent - OpenCode grouped (+ N commands, M reads), Devin compact (tight 1-line stack), and full modes.
-function getToolViewBridge() {
+export function getToolViewBridge() {
     const existing = globalThis.__muzzpiToolView;
     if (existing && typeof existing.getMode === "function" && typeof existing.getGroupExpand === "function")
         return existing;
@@ -645,16 +645,7 @@ export class ToolGroupComponent {
         }
 
         for (const tool of this.tools) {
-            if (tool.result?.isError) {
-                tool.suppressLeadingSpacer = true;
-                const startY = lines.length;
-                const toolLines = tool.render(width);
-                for (const line of toolLines)
-                    lines.push(line);
-                if (toolLines.length > 0)
-                    this.layout.push({ tool, startY, height: toolLines.length });
-            }
-            else if (tool.imageComponents?.length > 0) {
+            if (tool.imageComponents?.length > 0) {
                 for (const img of tool.imageComponents) {
                     const imgLines = img.render(width);
                     if (imgLines.length > 0) {
@@ -713,7 +704,11 @@ export const PATCHES = [
 		edits: [
 			[
 				'import { ToolExecutionComponent } from "./components/tool-execution.js";',
-				`import { ToolExecutionComponent, ToolGroupComponent } from "./components/tool-execution.js"; // ${MARK}`,
+				`import { getToolViewBridge, ToolExecutionComponent, ToolGroupComponent } from "./components/tool-execution.js"; // ${MARK}`,
+			],
+			[
+				"        this.chatContainer = new Container();",
+				`        this.chatContainer = new Container();\n        { // ${MARK}: re-render chat children on live /view switch\n            const weak = new WeakRef(this);\n            let stop;\n            stop = getToolViewBridge().subscribe(() => {\n                const self = weak.deref();\n                if (!self) {\n                    stop?.();\n                    return;\n                }\n                self.chatContainer.invalidate();\n                try {\n                    self.ui?.requestRender?.();\n                }\n                catch { }\n            });\n        }`,
 			],
 			[
 				"    // Tool execution tracking: toolCallId -> component\n    pendingTools = new Map();",
@@ -797,7 +792,39 @@ export const PATCHES = [
 			],
 			[
 				"        const calls = result.details?.calls ?? [];\n        if (calls.length > 0) {",
-				`        const pad = " ".repeat(Math.max(0, context.outputPad ?? 1));\n        const calls = result.details?.calls ?? [];\n        if (isCompactCodemode(options.expanded)) { // ${MARK}\n            if (context.state) context.state.codemodeDone = true;\n            const glyph = options.isPartial ? theme.fg("muted", "⋯") : context.isError ? theme.fg("error", "✕") : theme.fg("success", "✓");\n            const parts = [];\n            if (calls.length > 0) parts.push(\`\${calls.length} \${calls.length === 1 ? "call" : "calls"}\`);\n            if (timerText) parts.push(timerText.toLowerCase());\n            const meta = parts.length > 0 ? \` \${theme.fg("muted", "· " + parts.join(" · "))}\` : "";\n            const lines = [\`\${pad}\${glyph} \${theme.fg("toolTitle", theme.bold("Codemode"))}\${meta}\`];\n            if (options.isPartial && calls.length > 0) {\n                for (const call of calls.slice(-4)) lines.push(\`\${pad}  \${formatCall(call, theme, false)}\`);\n            }\n            if (context.isError) {\n                const errText = getTextOutput(result, false).trim();\n                const errLines = errText.split("\\n").filter((l) => l.trim()).slice(-4);\n                for (const l of errLines) lines.push(\`\${pad}  \${theme.fg("error", l)}\`);\n            }\n            component.addChild(new Text(lines.join("\\n"), 0, 0));\n            return component;\n        }\n        if (context.state) context.state.codemodeDone = false;\n        if (calls.length > 0) {`,
+				`        const pad = " ".repeat(Math.max(0, context.outputPad ?? 1));\n        const calls = result.details?.calls ?? [];\n        if (isCompactCodemode(options.expanded)) { // ${MARK}\n            if (context.state) context.state.codemodeDone = true;\n            const glyph = options.isPartial ? theme.fg("muted", "⋯") : context.isError ? theme.fg("error", "✕") : theme.fg("success", "✓");\n            const parts = [];\n            if (calls.length > 0) parts.push(\`\${calls.length} \${calls.length === 1 ? "call" : "calls"}\`);\n            if (timerText) parts.push(timerText.toLowerCase());\n            const meta = parts.length > 0 ? \` \${theme.fg("muted", "· " + parts.join(" · "))}\` : "";\n            component.addChild(new Text(\`\${pad}\${glyph} \${theme.fg("toolTitle", theme.bold("Codemode"))}\${meta}\`, 0, 0));\n            return component;\n        }\n        if (context.state) context.state.codemodeDone = false;\n        if (calls.length > 0) {`,
+			],
+		],
+	},
+	{
+		id: "compact-thinking",
+		what: "suppress hidden Thinking... placeholder lines in grouped/compact view modes so multi-turn tool calls merge into one group",
+		test: "cd pi-setup/extensions/tools && bun test lib/tool-view.test.ts text-patches.test.ts",
+		package: "@earendil-works/pi-coding-agent",
+		file: "dist/modes/interactive/components/assistant-message.js",
+		stock: "e0eb20c46afce9bfe0294b2a4f8412312f2575c01344107f7a43ee4eccd71dd5",
+		edits: [
+			[
+				"                if (hidden && !this.hiddenThinkingLabel.trim()) {\n                    continue;\n                }",
+				`                if (hidden && (!this.hiddenThinkingLabel.trim() || (globalThis.__muzzpiToolView?.getMode?.() ?? "grouped") !== "full")) { // ${MARK}\n                    continue;\n                }`,
+			],
+		],
+	},
+	{
+		id: "clickable-custom-message",
+		what: "make custom message components (bash-job, agent-result) click-to-expand via MouseRegion",
+		test: "cd pi-setup/extensions/tools && bun test lib/tool-view.test.ts text-patches.test.ts",
+		package: "@earendil-works/pi-coding-agent",
+		file: "dist/modes/interactive/components/custom-message.js",
+		stock: "be0e708c2cac61e49c1708d52e8adad7bdad80d7e08bd4dff26f65c40949e688",
+		edits: [
+			[
+				'import { Box, Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";',
+				`import { Box, Container, Markdown, MouseRegion, Spacer, Text } from "@earendil-works/pi-tui"; // ${MARK}`,
+			],
+			[
+				"                if (component) {\n                    // Custom renderer provides its own styled component\n                    this.customComponent = component;\n                    this.addChild(component);\n                    return;\n                }",
+				`                if (component) {\n                    // Custom renderer provides its own styled component\n                    this.customComponent = new MouseRegion(component, (event) => { // ${MARK}\n                        if (event.type !== "click" || event.button !== "left")\n                            return undefined;\n                        this.setExpanded(!this._expanded);\n                        return { handled: true };\n                    });\n                    this.addChild(this.customComponent);\n                    return;\n                }`,
 			],
 		],
 	},

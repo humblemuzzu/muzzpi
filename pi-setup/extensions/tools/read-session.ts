@@ -164,6 +164,7 @@ function coverage(transcript: Transcript, chars: number, parts: number, limit: n
 
 export function createReadSessionTool(config: ReadSessionConfig = {}): ToolDefinition {
 	const models = config.models ?? emptyAgentModels();
+	const renderReaderResult = renderSubAgentResult("read_session");
 	return {
 		name: "read_session",
 		label: "Read Session",
@@ -345,16 +346,17 @@ export function createReadSessionTool(config: ReadSessionConfig = {}): ToolDefin
 		renderResult(result: any, options: any, theme: any, context: any) {
 			const state = context?.state as CompactRowState | undefined;
 			const isError = context?.isError === true;
+			const isPartial = Boolean(options?.isPartial);
 			const raw = result.content?.[0]?.type === "text" ? String(result.content[0].text) : "";
-			const fallback = renderSubAgentResult("read_session");
 			return renderCompactResult(
 				{
 					verb: "Read session",
 					target: state?.headerTarget ?? clip(String(context?.args?.goal ?? "..."), 60),
+					isPartial,
 					isError,
 					errorText: isError ? raw : undefined,
 					expanded: Boolean(options?.expanded),
-					fullBody: () => fallback(result, options, theme, context),
+					fullBody: () => renderReaderResult(result, options, theme, { ...context, lastComponent: undefined }),
 				},
 				theme,
 				context,

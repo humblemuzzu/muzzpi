@@ -2,6 +2,7 @@ import { Box, Container, Text, truncateToWidth, type Component } from "@mariozec
 import { formatTokens, freshTokens, identityColor, shortModel } from "./agent-style";
 import type { Styler } from "./agent-layout";
 import { normalizeForDisplay } from "./box-format";
+import { isCompactToolView } from "./tool-view";
 import {
 	clip,
 	formatDuration,
@@ -76,7 +77,8 @@ function addProgress(container: Container, details: SingleResult, theme: Styler,
 	const running = details.exitCode === -1;
 	const failed = !running && (details.exitCode !== 0 || details.stopReason === "error" || details.stopReason === "aborted");
 	const calls = getDisplayItems(details.messages).filter((item): item is ToolCallItem => item.type === "toolCall");
-	if (running) {
+	const compact = isCompactToolView();
+	if (running && !compact) {
 		for (const item of calls.slice(-ACTIVITY_ROWS)) container.addChild(new Line(`${indent}${renderToolLine(item, theme.fg.bind(theme))}`));
 	}
 	const tokens = freshTokens(details.usage);
@@ -90,7 +92,7 @@ function addProgress(container: Container, details: SingleResult, theme: Styler,
 		? `${dim("In progress… · ")}${joined}${dim(" · (ctrl+o to expand)")}`
 		: `${theme.fg(failed ? "error" : "dim", failed ? "Failed" : "Done")} ${dim("(")}${joined}${dim(")")}`;
 	container.addChild(new Line(indent + line));
-	if (failed && details.errorMessage) container.addChild(new Line(indent + theme.fg("error", normalizeForDisplay(details.errorMessage.split("\n")[0] ?? ""))));
+	if (!compact && failed && details.errorMessage) container.addChild(new Line(indent + theme.fg("error", normalizeForDisplay(details.errorMessage.split("\n")[0] ?? ""))));
 }
 
 /** renderResult for the six agent tools: one line for a background launch, Claude Code's block for a blocking call. */
@@ -100,7 +102,7 @@ export function renderAgentRunResult(label: string, summary?: (details: SingleRe
 		const details = result.details as SingleResult | undefined;
 		if (context?.state) (context.state as RowState).launched = isBackgroundStub(details);
 		if (isBackgroundStub(details)) return launchLine(details, theme, pad);
-		if (!details) {
+		if (!details || !Array.isArray(details.messages)) {
 			const text = result.content?.[0];
 			return new Text(text?.type === "text" ? normalizeForDisplay(text.text) : "(no output)", pad, 0);
 		}

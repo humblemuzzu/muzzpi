@@ -1,9 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { initTheme } from "@mariozechner/pi-coding-agent";
 import { Container, visibleWidth } from "@mariozechner/pi-tui";
 import { renderAgentResult } from "./agents";
 import { renderJobResult } from "./bash";
 import { renderCallLine } from "./lib/box-format";
+import { getToolViewMode, setToolViewMode } from "./lib/tool-view";
+
+const originalMode = getToolViewMode();
+afterEach(() => setToolViewMode(originalMode));
 import { renderChangeResult } from "./lib/change-render";
 import { renderAgentTree, type SingleResult } from "./lib/sub-agent-render";
 
@@ -82,7 +86,16 @@ describe("the agent-result message", () => {
 	};
 	const message = { content: "…", details: { runs: [run] } };
 
-	test("collapsed it is a cached card per run, inside the width", () => {
+	test("collapsed it is a cached 1-line row in compact view and a card with answer in full view", () => {
+		setToolViewMode("grouped");
+		const compact = renderAgentResult(message, { expanded: false, outputPad: 1 }, theme);
+		const compactLines = compact.render(40);
+		expect(compactLines).toHaveLength(1);
+		expect(compactLines[0]).toStartWith(" ✓ chad finished  a label");
+		expect(compactLines.every((line) => visibleWidth(line) <= 40)).toBe(true);
+		rendersFromCache(compact.children[0] as any);
+
+		setToolViewMode("full");
 		const container = renderAgentResult(message, { expanded: false, outputPad: 1 }, theme);
 		const lines = container.render(40);
 		expect(lines[0]).toStartWith(" ✓ chad finished  a label");
@@ -109,7 +122,19 @@ describe("the bash-job message", () => {
 		text: "Background job bash-1a2b failed after 7m12s.\n\n$ uv run pytest -q\n\n..F.\nFAILED tests/test_a.py::test_x\n\nexit code 1",
 	};
 
-	test("a line naming the job, its command, then its output in a cached box, inside the width", () => {
+	test("compact default is 1 cached line without output box; full/expanded shows command and output box", () => {
+		setToolViewMode("grouped");
+		const compact = renderJobResult({ content: "…", details: { jobs: [job] } }, { expanded: false, outputPad: 1 }, theme);
+		const compactLines = compact.render(80);
+		expect(compactLines).toHaveLength(1);
+		expect(compactLines[0]).toContain("✕ bash-1a2b");
+		expect(compactLines[0]).toContain("$ uv run pytest -q");
+		expect(compactLines[0]).toContain("failed · 7m12s");
+		expect(compactLines[0]).not.toContain("FAILED tests/test_a.py::test_x");
+		expect(compact.render(50).every((line) => visibleWidth(line) <= 50)).toBe(true);
+		rendersFromCache(compact.children[0] as any);
+
+		setToolViewMode("full");
 		const container = renderJobResult({ content: "…", details: { jobs: [job] } }, { expanded: false, outputPad: 1 }, theme);
 		const lines = container.render(50);
 		expect(lines[0]).toContain("✕ bash-1a2b failed · 7m12s");

@@ -409,6 +409,7 @@ export function createReadWebPageTool(config: ReadWebPageConfig = {}): ToolDefin
 		renderResult(result: any, options: any, theme: any, context: any) {
 			const state = context?.state as CompactRowState | undefined;
 			const isError = context?.isError === true;
+			const isPartial = Boolean(options?.isPartial);
 			const fromSubAgent = typeof result.details?.agent === "string";
 			const raw = result.content?.[0]?.type === "text" ? String(result.content[0].text) : "";
 			const target = state?.headerTarget ?? clip(String(context?.args?.url ?? "..."), 60);
@@ -416,11 +417,18 @@ export function createReadWebPageTool(config: ReadWebPageConfig = {}): ToolDefin
 				{
 					verb: "Read page",
 					target,
-					stat: !isError && raw ? `· ${formatBytesCompact(Buffer.byteLength(raw, "utf8"))}` : undefined,
+					stat: !isPartial && !isError && raw ? `· ${formatBytesCompact(Buffer.byteLength(raw, "utf8"))}` : undefined,
+					isPartial,
 					isError,
 					errorText: isError ? raw : undefined,
 					expanded: Boolean(options?.expanded),
-					fullBody: () => renderAgentRun(fromSubAgent ? result : { ...result, details: undefined }, options, theme, context),
+					fullBody: () =>
+						renderAgentRun(
+							fromSubAgent ? result : { ...result, details: undefined },
+							options,
+							theme,
+							{ ...context, lastComponent: undefined },
+						),
 				},
 				theme,
 				context,

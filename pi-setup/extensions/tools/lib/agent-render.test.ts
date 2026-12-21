@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { initTheme } from "@mariozechner/pi-coding-agent";
 import { visibleWidth } from "@mariozechner/pi-tui";
 import { renderRunCards, RunCard } from "./agent-card";
@@ -7,8 +7,12 @@ import type { RunReport } from "./agent-notice";
 import { firstAnswerLine, freshTokens, identityColor } from "./agent-style";
 import type { SingleResult } from "./sub-agent-render";
 import { theme } from "./test-theme";
+import { getToolViewMode, setToolViewMode } from "./tool-view";
 
+const originalMode = getToolViewMode();
 beforeAll(() => initTheme("dark"));
+beforeEach(() => setToolViewMode("full"));
+afterEach(() => setToolViewMode(originalMode));
 
 const WIDTHS = [20, 40, 80, 160];
 const strip = (text: string) => text.replace(/\u001b\[[0-9;]*m/g, "");
@@ -80,6 +84,16 @@ describe("the finished-run card", () => {
 		const lines = container.render(80).map(strip);
 		expect(lines.some((line) => line.includes("expand"))).toBe(false);
 		expect(lines.filter((line) => line.includes("finished"))).toHaveLength(2);
+	});
+
+	test("in grouped/compact mode a finished or failed card stays 1 line until expanded", () => {
+		setToolViewMode("grouped");
+		const okLines = new RunCard(report(), false, theme, 1).render(100).map(strip);
+		expect(okLines).toHaveLength(1);
+		const failLines = new RunCard(report({ status: "failed", errorMessage: "provider exploded" }), false, theme, 1).render(100).map(strip);
+		expect(failLines).toHaveLength(1);
+		expect(failLines[0]).toContain("✕ chad failed");
+		expect(failLines.join("\n")).not.toContain("provider exploded");
 	});
 });
 

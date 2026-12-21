@@ -435,7 +435,10 @@ export function createWebSearchTool(config: WebSearchExtConfig = CONFIG_DEFAULTS
 			const raw = result.content?.[0]?.type === "text" ? String(result.content[0].text) : "";
 			const target = state?.headerTarget ?? singleLine(String(context?.args?.objective ?? "..."), 80);
 			const stat = !isError && sections ? `· ${sections.length} ${sections.length === 1 ? "result" : "results"}` : undefined;
-			const notices = details ? [sourceLine(details.attempts, providers, details.credits), ...details.notes] : undefined;
+			const notices =
+				details && Array.isArray(details.attempts)
+					? [sourceLine(details.attempts, providers, details.credits), ...(details.notes ?? [])]
+					: undefined;
 			return renderCompactResult(
 				{
 					verb: "Web search",

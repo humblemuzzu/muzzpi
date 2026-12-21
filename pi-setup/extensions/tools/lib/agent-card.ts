@@ -5,6 +5,7 @@ import { CachedLines, justify, type Styler } from "./agent-layout";
 import { overlapLine, type RunReport } from "./agent-notice";
 import { normalizeForDisplay } from "./box-format";
 import { formatDuration, getFinalOutput } from "./sub-agent-render";
+import { isCompactToolView } from "./tool-view";
 
 const MIN_LABEL_COLUMNS = 24;
 
@@ -38,6 +39,9 @@ export class RunCard extends CachedLines {
 		const head = `${indent}${theme.fg(style.color, style.icon)} ${who} ${theme.fg(style.color, style.verb)}  ${normalizeForDisplay(run.label.split("\n")[0] ?? "")}`;
 		const facts = factsOf(run);
 		const header = justify(head, facts && theme.fg("dim", facts), width, this.pad + MIN_LABEL_COLUMNS);
+		if (!this.expanded && isCompactToolView()) {
+			return [header.line];
+		}
 		const lines = [header.line];
 		const under = `${indent}  `;
 		if (header.right) lines.push(under + header.right);

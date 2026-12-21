@@ -253,11 +253,28 @@ export function renderCompactCall(
 	return line;
 }
 
+function containsComponent(root: unknown, target: unknown, seen = new Set<unknown>()): boolean {
+	if (!root || typeof root !== "object") return false;
+	if (root === target) return true;
+	if (seen.has(root)) return false;
+	seen.add(root);
+	const children = (root as { children?: unknown[] }).children;
+	if (Array.isArray(children)) {
+		for (const child of children) {
+			if (containsComponent(child, target, seen)) return true;
+		}
+	}
+	const inner = (root as { inner?: unknown }).inner;
+	if (inner && containsComponent(inner, target, seen)) return true;
+	return false;
+}
+
 export function renderCompactResult(
 	opts: {
 		verb: string;
 		target: string;
 		stat?: string;
+		isPartial?: boolean;
 		isError?: boolean;
 		errorText?: string;
 		expanded: boolean;
@@ -272,27 +289,29 @@ export function renderCompactResult(
 	const container = context?.lastComponent instanceof Container ? context.lastComponent : new Container();
 	container.clear();
 
-	const header = formatToolRow(opts.isError ? "error" : "ok", opts.verb, opts.target, opts.stat, theme, pad);
+	const status = opts.isPartial ? "pending" : opts.isError ? "error" : "ok";
+	const header = formatToolRow(status, opts.verb, opts.target, opts.stat, theme, pad);
 	const compact = !opts.expanded && isCompactToolView();
 
 	if (compact) {
-		const lines = [header];
-		if (opts.isError && opts.errorText) {
-			lines.push(...errorExcerptLines(opts.errorText, theme, pad));
-		}
-		container.addChild(new CachedLines(lines));
+		container.addChild(new CachedLines([header]));
 		return container;
 	}
 
 	container.addChild(new CachedLines([header]));
 	if (opts.fullBody) {
-		container.addChild(new IndentedComponent(opts.fullBody(), pad));
+		const body = opts.fullBody();
+		if (body && !containsComponent(body, container)) {
+			container.addChild(new IndentedComponent(body, pad));
+		}
 	}
 	return container;
 }
 
 export class IndentedComponent implements Component {
 	private cache?: { width: number; lines: string[] };
+	private rendering = false;
+	private invalidating = false;
 
 	constructor(
 		private readonly inner: Component,
@@ -300,19 +319,31 @@ export class IndentedComponent implements Component {
 	) {}
 
 	render(width: number): string[] {
+		if (this.rendering) return [];
 		if (this.cache && this.cache.width === width) return this.cache.lines;
-		const p = Math.max(0, this.pad);
-		const innerWidth = Math.max(1, width - p);
-		const prefix = " ".repeat(p);
-		const raw = this.inner.render(innerWidth);
-		const lines = raw.map((line) => (Number.isFinite(width) && width > 0 ? truncateToWidth(prefix + line, width, "…") : prefix + line));
-		this.cache = { width, lines };
-		return lines;
+		this.rendering = true;
+		try {
+			const p = Math.max(0, this.pad);
+			const innerWidth = Math.max(1, width - p);
+			const prefix = " ".repeat(p);
+			const raw = this.inner.render(innerWidth);
+			const lines = raw.map((line) => (Number.isFinite(width) && width > 0 ? truncateToWidth(prefix + line, width, "…") : prefix + line));
+			this.cache = { width, lines };
+			return lines;
+		} finally {
+			this.rendering = false;
+		}
 	}
 
 	invalidate(): void {
-		this.cache = undefined;
-		this.inner.invalidate?.();
+		if (this.invalidating) return;
+		this.invalidating = true;
+		try {
+			this.cache = undefined;
+			this.inner.invalidate?.();
+		} finally {
+			this.invalidating = false;
+		}
 	}
 }
 

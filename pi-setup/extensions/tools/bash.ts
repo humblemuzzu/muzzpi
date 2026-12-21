@@ -250,6 +250,14 @@ export function renderJobResult(message: { content: unknown; details?: unknown }
 	for (const job of jobs) {
 		const style = STATUS_STYLE[job.status];
 		const what = job.kind === "matched" ? "matched its wake_on line, still running" : style.verb;
+		const cmdOneLine = singleLine(job.command.split("\n")[0] ?? "", 90);
+		if (!expanded && isCompactToolView()) {
+			const pad = " ".repeat(Math.max(0, outputPad));
+			const meta = job.status === "done" ? formatDuration(job.durationMs) : `${what} · ${formatDuration(job.durationMs)}`;
+			const line = `${pad}${theme.fg(style.color, style.icon)} ${theme.bold(job.id)} ${theme.fg("dim", `$ ${cmdOneLine}`)} ${theme.fg("muted", `· ${meta}`)}`;
+			container.addChild(new CachedLines([line]));
+			continue;
+		}
 		const head = `${theme.fg(style.color, style.icon)} ${theme.bold(job.id)} ${theme.fg("muted", `${what} · ${formatDuration(job.durationMs)}`)}`;
 		container.addChild(new Text(`${head}\n${theme.fg("toolTitle", `$ ${normalizeForDisplay(job.command.split("\n")[0] ?? "")}`)}`, outputPad, 0));
 		const body = sanitizeForDisplay(job.text.replace(/^[^\n]*\n\n(?:\$ [^\n]*\n\n)?/, ""));
@@ -397,7 +405,12 @@ export function createBashTool(jobs: BashJobs = new BashJobs()): ToolDefinition 
 				startState.endedAt = undefined;
 			}
 
-			const cmd = args.cmd || args.command || "...";
+			const cmd =
+				typeof args?.cmd === "string" && args.cmd
+					? args.cmd
+					: typeof args?.command === "string" && args.command
+						? args.command
+						: "...";
 			const timeout = args.timeout;
 			const timeoutSuffix = timeout ? theme.fg("muted", ` (timeout ${timeout}s)`) : "";
 
@@ -481,7 +494,12 @@ export function createBashTool(jobs: BashJobs = new BashJobs()): ToolDefinition 
 						`${(((state.endedAt ?? Date.now()) - state.startedAt) / 1000).toFixed(1)}s`;
 			const noOutput = timing ? `(no output) ${timing}` : "(no output)";
 
-			const container = context?.lastComponent ?? new Container();
+			const container =
+				context?.lastComponent &&
+				typeof context.lastComponent.clear === "function" &&
+				typeof context.lastComponent.addChild === "function"
+					? context.lastComponent
+					: new Container();
 			container.clear();
 
 			const content = result.content?.[0];
@@ -503,13 +521,7 @@ export function createBashTool(jobs: BashJobs = new BashJobs()): ToolDefinition 
 				const emptyOut = !text || text === "(no output)";
 				const statParts = [emptyOut && !options.isPartial ? "(no output)" : "", timing].filter(Boolean);
 				const stat = statParts.length > 0 ? `· ${statParts.join(" · ")}` : undefined;
-				const lines = [formatToolRow(status, "$", cmdTarget, stat, theme, pad)];
-				if (options.isPartial && text && text !== "(no output)") {
-					lines.push(...liveTailLines(text, theme, pad, 5));
-				} else if (context?.isError && text && text !== "(no output)") {
-					lines.push(...errorExcerptLines(text, theme, pad, 4));
-				}
-				container.addChild(new CachedLines(lines));
+				container.addChild(new CachedLines([formatToolRow(status, "$", cmdTarget, stat, theme, pad)]));
 				return container;
 			}
 
