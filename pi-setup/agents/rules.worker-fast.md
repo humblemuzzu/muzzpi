@@ -21,8 +21,13 @@ These sharpen the agent prompt above; where they differ, the agent prompt wins.
 
 <verification>
 - If a check fails, read the error and change something relevant before rerunning it.
+- Stop after two failed attempts on the same approach and report the real blocker instead of looping.
 - Report failed or skipped verification explicitly; never imply a check passed.
 </verification>
+
+<compaction>
+- If context compacts mid-task, continue naturally from the summary without restarting or redoing completed work.
+</compaction>
 
 <communication>
 - Keep progress updates to decisions, discoveries, blockers, and verification results.

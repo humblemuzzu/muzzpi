@@ -829,6 +829,21 @@ rl.on("line", async (line) => {
 		expect(deduped).toContain("already loaded by AGY");
 		expect(deduped).not.toContain("Huge 57KB file");
 		expect(deduped).not.toContain("Duplicate global rule");
+
+		const dedupedWithGlobalRules = extractDeduplicatedPiPrompt([sysMsg], undefined, "/tmp/nonexistent", {
+			agyHeadings: new Set(["how to act", "communication", "the rules"]),
+			agySkills: new Set(["boat"]),
+			hasProjectAgentsMd: true,
+		})!;
+		expect(dedupedWithGlobalRules).not.toContain("Pi rules.amp.md");
+		expect(AGY_BRAIN_OVERRIDES).toContain("read_web_page");
+
+		const withTermFmt = "# Communication\nLead with answer.\n\n## Terminal formatting\n- Plain text.\n\nWhen a turn changed something, report.";
+		const strippedFmt = stripDuplicatePreambleSections(withTermFmt, new Set(), true);
+		expect(strippedFmt).toContain("Lead with answer.");
+		expect(strippedFmt).toContain("When a turn changed something");
+		expect(strippedFmt).not.toContain("## Terminal formatting");
+		expect(stripDuplicatePreambleSections(withTermFmt, new Set(), false)).toContain("## Terminal formatting");
 	});
 
 	test("concurrent ephemeral call does not cancel a parked main turn, mid-turn steer flows cleanly, and cancelActiveTurn clears early stops", async () => {

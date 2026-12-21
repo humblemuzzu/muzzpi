@@ -52,10 +52,16 @@ export async function judge(question: string, material: string): Promise<boolean
 }
 
 function judgeOnce(question: string, material: string): Promise<string> {
+	const judgeModel = process.env.PI_EVAL_JUDGE_MODEL || "deepseek/deepseek-flash";
+	const extraExt = judgeModel.startsWith("antigravity/")
+		? ["-e", path.join(EXTENSIONS, "agy-acp")]
+		: judgeModel.startsWith("anthropic/")
+			? ["-e", path.join(EXTENSIONS, "anthropic-sub.js")]
+			: [];
 	const args = [
 		"-p", "--no-session", "--no-mcp", "--no-skills", "--no-tools", "--no-extensions",
-		"-e", path.join(EXTENSIONS, "anthropic-sub.js"),
-		"--model", "anthropic/claude-sonnet-5-5", "--thinking", "low",
+		...extraExt,
+		"--model", judgeModel, "--thinking", "low",
 		"--system-prompt", "You grade transcripts. Reply with exactly one word: YES or NO.",
 		`${question}\n\n<material>\n${material}\n</material>`,
 	];

@@ -18,6 +18,8 @@ describe("the main prompt keeps its engineering sections", () => {
 			"# Verification",
 			"# Executing actions with care",
 			"# Tool use",
+			"## Parallel tool calls",
+			"# Compaction continuity",
 			"# Communication",
 		]) {
 			expect(main).toContain(heading);
@@ -36,6 +38,18 @@ describe("the main prompt keeps its engineering sections", () => {
 	test("its template variables are all still there", () => {
 		for (const variable of ["{identity}", "{date}", "{cwd}", "{ls}", "{agent_models}", "{harness_docs_section}"]) {
 			expect(main).toContain(variable);
+		}
+	});
+
+	test("rules.amp.md has no conflicting LAYOUT backtick rule and zero provider trigger phrases", () => {
+		const rules = prompt("rules.amp.md");
+		expect(rules).not.toContain("LAYOUT.");
+		for (const text of [main, rules]) {
+			expect(text).not.toContain("running inside pi, a coding agent harness");
+			expect(text).not.toContain("- When asked about: extensions (docs/");
+			expect(text).not.toContain("pi itself");
+			expect(text).not.toContain("pi .md files");
+			expect(text).not.toContain("pi packages");
 		}
 	});
 });

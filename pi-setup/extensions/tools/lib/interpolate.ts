@@ -53,6 +53,30 @@ export interface InterpolateContext {
 	harnessDocsSection?: string;
 	/** the sub-agent model list from lib/agent-models.ts describeAgentModels(). */
 	agentModels?: string;
+	now?: Date;
+}
+
+const sessionDates = new Map<string, string>();
+let processDate: string | undefined;
+
+function formatPromptDate(now: Date): string {
+	return now.toLocaleDateString("en-US", { weekday: "short", year: "numeric", month: "short", day: "numeric" });
+}
+
+export function getStableDate(sessionId?: string, now: Date = new Date()): string {
+	if (sessionId) {
+		const cached = sessionDates.get(sessionId);
+		if (cached) return cached;
+		if (sessionDates.size >= 256) {
+			const oldest = sessionDates.keys().next().value;
+			if (oldest !== undefined) sessionDates.delete(oldest);
+		}
+		const formatted = formatPromptDate(now);
+		sessionDates.set(sessionId, formatted);
+		return formatted;
+	}
+	processDate ??= formatPromptDate(now);
+	return processDate;
 }
 
 let listingRoot: string | undefined;
@@ -81,9 +105,9 @@ function workspaceListing(root: string): string {
  */
 export function interpolatePromptVars(prompt: string, cwd: string, extra?: InterpolateContext): string {
 	const roots = findGitRoot(cwd);
-	const date = new Date().toLocaleDateString("en-US", { weekday: "short", year: "numeric", month: "short", day: "numeric" });
-	const repo = extra?.repo ?? getGitRemoteUrl(roots);
 	const sessionId = extra?.sessionId ?? "";
+	const date = getStableDate(sessionId || undefined, extra?.now);
+	const repo = extra?.repo ?? getGitRemoteUrl(roots);
 	const ls = workspaceListing(roots);
 
 	const vars: Record<string, string> = {

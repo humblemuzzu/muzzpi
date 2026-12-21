@@ -65,20 +65,25 @@ export function getAgyLoadedRules(): AgyLoadedRules {
 export function stripDuplicatePreambleSections(
 	preamble: string,
 	agyHeadings: ReadonlySet<string>,
+	hasAgyReplyFormat = false,
 ): string {
-	if (agyHeadings.size === 0) return preamble;
-	const matches = [...preamble.matchAll(/^#\s+(.+?)\s*$/gm)];
-	if (matches.length === 0) return preamble;
+	let result = preamble;
+	if (hasAgyReplyFormat) {
+		result = result.replace(/\n*## Terminal formatting\n[\s\S]*?(?=\nWhen a turn changed something|\n# |\n*$)/, "\n");
+	}
+	if (agyHeadings.size === 0) return result;
+	const matches = [...result.matchAll(/^#\s+(.+?)\s*$/gm)];
+	if (matches.length === 0) return result;
 	const kept: string[] = [];
-	const prefix = preamble.slice(0, matches[0]!.index).trim();
+	const prefix = result.slice(0, matches[0]!.index).trim();
 	if (prefix) kept.push(prefix);
 	for (let i = 0; i < matches.length; i++) {
 		const title = matches[i]![1]!.toLowerCase();
 		const start = matches[i]!.index!;
-		const end = i + 1 < matches.length ? matches[i + 1]!.index! : preamble.length;
+		const end = i + 1 < matches.length ? matches[i + 1]!.index! : result.length;
 		// Keep Tool use even if GEMINI.md also has a "Tool use" heading: Pi's carries subagent models and codemode.
 		if (title !== "tool use" && title !== "agents.md" && agyHeadings.has(title)) continue;
-		const slice = preamble.slice(start, end).trim();
+		const slice = result.slice(start, end).trim();
 		if (slice) kept.push(slice);
 	}
 	return kept.join("\n\n");
@@ -105,6 +110,7 @@ export function extractDeduplicatedPiPrompt(
 		agyHeadings?: ReadonlySet<string>;
 		agySkills?: ReadonlySet<string>;
 		hasProjectAgentsMd?: boolean;
+		hasAgyReplyFormat?: boolean;
 	},
 ): string | undefined {
 	const first = allMessages[0] as { role?: string; sections?: Record<string, unknown> } | undefined;
@@ -114,6 +120,7 @@ export function extractDeduplicatedPiPrompt(
 
 	const agyHeadings = overrides?.agyHeadings ?? getAgyGlobalHeadings();
 	const agySkills = overrides?.agySkills ?? getAgyLoadedSkills();
+	const hasAgyReplyFormat = overrides?.hasAgyReplyFormat ?? getAgyLoadedRules().replyFormat;
 	const hasAgentsMd = overrides?.hasProjectAgentsMd ?? existsSync(join(cwd, "AGENTS.md"));
 	const hasClaudeMd = existsSync(join(cwd, "CLAUDE.md"));
 
@@ -131,8 +138,13 @@ export function extractDeduplicatedPiPrompt(
 			continue;
 		}
 		if (key === "preamble") {
-			const trimmed = stripDuplicatePreambleSections(raw, agyHeadings);
+			const trimmed = stripDuplicatePreambleSections(raw, agyHeadings, hasAgyReplyFormat);
 			if (trimmed) parts.push(trimmed);
+			continue;
+		}
+		if (key === "rules") {
+			if (agyHeadings.has("the rules")) continue;
+			parts.push(raw.trim());
 			continue;
 		}
 		if (key === "skills") {
@@ -150,6 +162,7 @@ export const AGY_BRAIN_OVERRIDES = `# Pi harness overrides for AGY
 These Pi harness rules override AGY's built-in prompt, its GEMINI.md, its config rules and its skills wherever they conflict.
 
 - Never call AGY's built-in tools (read_file, write_file, edit_file, run_command, grep_search, find_by_name, list_dir, search_web, ask_question, invoke_subagent, manage_subagents, manage_task, update_steps, schedule, run_workflow, swarm_*) for file, shell, search, web or planning work: Pi's bridged tools on MCP server "pi" do that work. The only exception is reading an image AGY offloaded to its own step media after a Pi tool returned it.
+- Use Pi's native web and sub-agent tools (\`read_web_page\`, \`web_search\`, \`chad\`, \`delegate\`, \`oracle\`, \`finder\`, \`librarian\`, \`review_code\`) instead of standalone AGY workflows such as the \`crawl\` CLI or \`pi-worker\`.
 - For temporary scripts and test files use the project's \`.scratch/\` directory (create it if needed). Never write files into AGY's brain or artifact directory (\`~/.gemini/antigravity-cli/brain\`), including its scratch and \`.system_generated\` folders.
 - Replies follow the rule "How your replies look"; reports, plans and research stay in the chat (rule "Where your answers go").`;
 

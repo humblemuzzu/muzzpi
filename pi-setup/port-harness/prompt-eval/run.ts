@@ -25,10 +25,18 @@ interface Args {
 	only?: Set<string>;
 	concurrency: number;
 	out: string;
+	model: string;
+	judgeModel?: string;
 }
 
 function parseArgs(argv: string[]): Args {
-	const args: Args = { variants: [], runs: 3, concurrency: 6, out: path.join(os.tmpdir(), "prompt-eval") };
+	const args: Args = {
+		variants: [],
+		runs: 3,
+		concurrency: 6,
+		out: path.join(os.tmpdir(), "prompt-eval"),
+		model: "deepseek/deepseek-flash",
+	};
 	for (let i = 0; i < argv.length; i++) {
 		const flag = argv[i];
 		const value = argv[i + 1];
@@ -50,6 +58,12 @@ function parseArgs(argv: string[]): Args {
 			i++;
 		} else if (flag === "--out" && value) {
 			args.out = path.resolve(value);
+			i++;
+		} else if (flag === "--model" && value) {
+			args.model = value;
+			i++;
+		} else if (flag === "--judge-model" && value) {
+			args.judgeModel = value;
 			i++;
 		}
 	}
@@ -100,12 +114,21 @@ function readPrompt(dir: string, file: string): string {
 	}
 }
 
-function piArgs(c: Case, variantDir: string, workspace: string): { args: string[]; env: Record<string, string>; prompt: string } {
-	const extensions = CHILD_EXTENSIONS.filter((p) => fs.existsSync(p)).flatMap((p) => ["-e", p]);
+function piArgs(
+	c: Case,
+	variantDir: string,
+	workspace: string,
+	defaultModel: string,
+): { args: string[]; env: Record<string, string>; prompt: string } {
+	const targetModel = c.kind === "main" ? (c.model ?? defaultModel) : c.child!.model;
+	const extraExts = targetModel.startsWith("antigravity/")
+		? [path.join(os.homedir(), ".pi", "agent", "extensions", "agy-acp")]
+		: [];
+	const extensions = [...CHILD_EXTENSIONS, ...extraExts].filter((p) => fs.existsSync(p)).flatMap((p) => ["-e", p]);
 	const base = ["-p", "--mode", "json", "--no-session", "--no-mcp", "--no-extensions", ...extensions, "-e", "builtin:codemode"];
 	const env: Record<string, string> = { PI_AGENT_PROMPTS_DIR: variantDir };
 	if (c.kind === "main") {
-		return { args: [...base, "--model", c.model ?? "anthropic/claude-opus-5-5", "--thinking", "low"], env, prompt: c.prompt };
+		return { args: [...base, "--model", targetModel, "--thinking", "low"], env, prompt: c.prompt };
 	}
 	const child = c.child!;
 	const body = readPrompt(variantDir, child.agentFile);
@@ -161,9 +184,16 @@ function collect(events: PiEvent[]): Pick<RunResult, "toolCalls" | "toolResults"
 
 const RUN_TIMEOUT_MS = 15 * 60_000;
 
-function runPi(c: Case, variant: { name: string; dir: string }, n: number, root: string, logDir: string): Promise<RunResult> {
+function runPi(
+	c: Case,
+	variant: { name: string; dir: string },
+	n: number,
+	root: string,
+	logDir: string,
+	defaultModel: string,
+): Promise<RunResult> {
 	const workspace = makeWorkspace(c, root);
-	const { args, env, prompt } = piArgs(c, variant.dir, workspace);
+	const { args, env, prompt } = piArgs(c, variant.dir, workspace, defaultModel);
 	const log = path.join(logDir, `${c.id}.${variant.name}.${n}.jsonl`);
 	const started = Date.now();
 	return new Promise((resolve) => {
@@ -243,6 +273,7 @@ function table(cases: Case[], variants: string[], results: Judged[]): void {
 
 async function main() {
 	const args = parseArgs(process.argv.slice(2));
+	if (args.judgeModel) process.env.PI_EVAL_JUDGE_MODEL = args.judgeModel;
 	const cases = CASES.filter((c) => !args.only || args.only.has(c.id));
 	if (args.rejudge) {
 		const stored: RunResult[] = JSON.parse(fs.readFileSync(args.rejudge, "utf-8"));
@@ -263,7 +294,7 @@ async function main() {
 
 	const jobs = cases.flatMap((c) =>
 		args.variants.flatMap((variant) =>
-			Array.from({ length: args.runs }, (_, n) => async () => grade(c, await runPi(c, variant, n + 1, root, logDir))),
+			Array.from({ length: args.runs }, (_, n) => async () => grade(c, await runPi(c, variant, n + 1, root, logDir, args.model))),
 		),
 	);
 	console.log(`${jobs.length} runs: ${cases.length} cases x ${args.variants.length} variants x ${args.runs}; logs in ${logDir}`);

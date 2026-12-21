@@ -104,6 +104,8 @@ export function buildSubAgentPrompt(identity: string, toolCsv: string, readOnlyB
 		...backgroundRules,
 		"- **Fix the root cause of the task you were given** and finish it. Name anything",
 		"  blocked or unverified instead of implying it is done.",
+		"- **If context compacts mid-task,** continue naturally from the summary without",
+		"  restarting or redoing completed work.",
 		"- Your final message is the entire answer returned to the main agent — make it",
 		"  self-contained.",
 	].join("\n");

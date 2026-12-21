@@ -84,6 +84,19 @@ describe("interpolatePromptVars", () => {
 		expect(result).toContain("Before");
 		expect(result).toContain("After");
 	});
+
+	test("freezes date per session across midnight rollover to protect KV cache", () => {
+		const prompt = "Date: {date}";
+		const beforeMidnight = new Date(2026, 11, 21, 23, 59, 50);
+		const afterMidnight = new Date(2026, 11, 22, 0, 0, 10);
+
+		const turn1 = interpolatePromptVars(prompt, cwd, { repo: "x", sessionId: "midnight-s1", now: beforeMidnight });
+		const turn2 = interpolatePromptVars(prompt, cwd, { repo: "x", sessionId: "midnight-s1", now: afterMidnight });
+		const nextSession = interpolatePromptVars(prompt, cwd, { repo: "x", sessionId: "midnight-s2", now: afterMidnight });
+
+		expect(turn2).toBe(turn1);
+		expect(nextSession).not.toBe(turn1);
+	});
 });
 
 describe("findGitRoot", () => {
