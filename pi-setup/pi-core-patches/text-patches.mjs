@@ -504,6 +504,7 @@ export class ToolGroupComponent {
     layout = [];
     headerRow = -1;
     unsub;
+    _cache;
 
     constructor(firstTool, ui, outputPad = 1) {
         this.ui = ui;
@@ -527,12 +528,14 @@ export class ToolGroupComponent {
     }
 
     addTool(tool) {
+        this._cache = undefined;
         this.tools.push(tool);
         if (this.expanded && getToolGroupExpand() === "preview")
             tool.setExpanded(true);
     }
 
     setExpanded(expanded) {
+        this._cache = undefined;
         this.expanded = expanded;
         for (const tool of this.tools)
             tool.setExpanded(expanded);
@@ -540,28 +543,50 @@ export class ToolGroupComponent {
     }
 
     setShowImages(show) {
+        this._cache = undefined;
         for (const tool of this.tools)
             tool.setShowImages(show);
     }
 
     setImageWidthCells(width) {
+        this._cache = undefined;
         for (const tool of this.tools)
             tool.setImageWidthCells(width);
     }
 
     setOutputPad(outputPad) {
+        this._cache = undefined;
         this.outputPad = outputPad;
         for (const tool of this.tools)
             tool.setOutputPad(outputPad);
     }
 
     invalidate() {
+        this._cache = undefined;
         for (const tool of this.tools)
             tool.invalidate();
     }
 
     render(width) {
         const mode = getToolViewMode();
+        if (mode === "grouped" && !this.expanded && this._cache && this._cache.width === width && this._cache.count === this.tools.length) {
+            let stable = true;
+            let failed = 0;
+            for (const t of this.tools) {
+                if (!t.result || t.isPartial || t.imageComponents?.length > 0) {
+                    stable = false;
+                    break;
+                }
+                if (t.result.isError)
+                    failed++;
+            }
+            if (stable && failed === this._cache.failed) {
+                this.layout = [];
+                this.headerRow = this._cache.headerRow;
+                return this._cache.lines;
+            }
+        }
+        this._cache = undefined;
         this.layout = [];
         this.headerRow = -1;
         if (this.tools.length === 0)
@@ -644,8 +669,10 @@ export class ToolGroupComponent {
             return lines;
         }
 
+        let hasImages = false;
         for (const tool of this.tools) {
             if (tool.imageComponents?.length > 0) {
+                hasImages = true;
                 for (const img of tool.imageComponents) {
                     const imgLines = img.render(width);
                     if (imgLines.length > 0) {
@@ -655,6 +682,9 @@ export class ToolGroupComponent {
                     }
                 }
             }
+        }
+        if (!hasImages) {
+            this._cache = { width, count: this.tools.length, failed, headerRow: this.headerRow, lines };
         }
         return lines;
     }
@@ -737,6 +767,26 @@ export const PATCHES = [
 			[
 				"component.updateResult({ ...event.result, isError: event.isError, durationMs: event.durationMs });",
 				`component.updateResult({ content: event.result.content, details: event.result.details, isError: event.isError, durationMs: event.durationMs }); // ${MARK}`,
+			],
+			[
+				"                if (component) {\n                    component.updateResult(message);\n                    renderedPendingTools.delete(message.toolCallId);\n                }",
+				`                if (component) {\n                    component.updateResult({ content: message.content, details: message.details, isError: message.isError }); // ${MARK}\n                    renderedPendingTools.delete(message.toolCallId);\n                }`,
+			],
+			[
+				"                else if (event.entry.type === \"compaction\") {\n                    const entries = this.sessionManager.buildContextEntries();\n                    if (entries[0]?.id !== event.entry.id)\n                        break;\n                    this.chatContainer.clear();\n                    const branch = this.sessionManager.getBranch();\n                    const compactionIndex = branch.findIndex((entry) => entry.id === event.entry.id);\n                    const entriesAfterCompaction = new Set(branch.slice(compactionIndex + 1).map((entry) => entry.id));\n                    const retainedEntries = entries.slice(1);\n                    this.renderSessionEntries(retainedEntries.filter((entry) => !entriesAfterCompaction.has(entry.id)));\n                    this.addMessageToChat(createCompactionSummaryMessage(event.entry.summary, event.entry.tokensBefore, event.entry.timestamp));\n                    if (event.entry.usage) {\n                        this.addCompactionCostNotice({\n                            type: \"compaction_cost\",\n                            kind: \"compaction\",\n                            usage: event.entry.usage,\n                        });\n                    }\n                    this.renderSessionEntries(retainedEntries.filter((entry) => entriesAfterCompaction.has(entry.id)));\n                    for (const entryId of entriesAfterCompaction)\n                        this.entriesRenderedByBoundaryCompaction.add(entryId);\n                    this.footer.invalidate();\n                    this.ui.requestRender();\n                }",
+				`                else if (event.entry.type === "compaction") { // ${MARK}: keep pre-compaction transcript in scrollback\n                    const entries = this.sessionManager.buildContextEntries();\n                    if (entries[0]?.id !== event.entry.id)\n                        break;\n                    const branch = this.sessionManager.getBranch();\n                    const compactionIndex = branch.findIndex((entry) => entry.id === event.entry.id);\n                    const entriesAfterCompaction = compactionIndex >= 0 ? branch.slice(compactionIndex + 1) : [];\n                    if (entriesAfterCompaction.length === 0) {\n                        this.addMessageToChat(createCompactionSummaryMessage(event.entry.summary, event.entry.tokensBefore, event.entry.timestamp));\n                        if (event.entry.usage) {\n                            this.addCompactionCostNotice({\n                                type: "compaction_cost",\n                                kind: "compaction",\n                                usage: event.entry.usage,\n                            });\n                        }\n                    }\n                    else {\n                        this.chatContainer.clear();\n                        this.renderSessionEntries(branch);\n                        for (const entry of entriesAfterCompaction)\n                            this.entriesRenderedByBoundaryCompaction.add(entry.id);\n                    }\n                    this.footer.invalidate();\n                    this.ui.requestRender();\n                }`,
+			],
+			[
+				"                    this.chatContainer.clear();\n                    // The latest compaction is prepended for model context; append it below at its chronological position.\n                    this.renderSessionEntries(entries.slice(1));\n                    this.addMessageToChat(createCompactionSummaryMessage(event.result.summary, event.result.tokensBefore, new Date().toISOString()));",
+				`                    // ${MARK}: keep pre-compaction transcript in scrollback; append the compaction divider in place\n                    this.addMessageToChat(createCompactionSummaryMessage(event.result.summary, event.result.tokensBefore, new Date().toISOString()));`,
+			],
+			[
+				"    renderInitialMessages() {\n        const entries = this.sessionManager.buildContextEntries();",
+				`    renderInitialMessages() {\n        const entries = this.sessionManager.getBranch(); // ${MARK}: show full branch including pre-compaction turns`,
+			],
+			[
+				"    rebuildChatFromMessages() {\n        this.chatContainer.clear();\n        this.renderSessionEntries(this.sessionManager.buildContextEntries());\n    }",
+				`    rebuildChatFromMessages() {\n        this.chatContainer.clear();\n        this.renderSessionEntries(this.sessionManager.getBranch()); // ${MARK}: show full branch including pre-compaction turns\n    }`,
 			],
 		],
 	},

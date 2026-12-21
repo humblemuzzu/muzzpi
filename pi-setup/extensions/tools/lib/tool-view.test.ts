@@ -196,7 +196,8 @@ describe("ToolGroupComponent (OpenCode grouped, Devin compact, full)", () => {
 		const compactLines = group.render(100);
 		expect(compactLines).toEqual(["", " ✓ $ git status", " ✓ Read app.ts · 20 lines", " ✓ Edit app.ts (+2 -1)"]);
 
-		// Collapsed grouped mode keeps failed tools folded inside the single summary line until clicked.
+		// Collapsed grouped mode keeps failed tools folded inside the single summary line until clicked,
+		// and settled collapsed renders reuse their cached line array per width.
 		setToolViewMode("grouped");
 		group.expanded = false;
 		const failed = makeTool("bash", " ✕ $ bun test · exit 1", true);
@@ -205,6 +206,10 @@ describe("ToolGroupComponent (OpenCode grouped, Devin compact, full)", () => {
 		expect(withFail).toHaveLength(2);
 		expect(withFail[1]).toContain("1 failed");
 		expect(withFail.some((l: string) => l.includes("✕ $ bun test"))).toBe(false);
+		expect(group.render(100)).toBe(withFail);
+		expect(group.render(80)).not.toBe(withFail);
+		const at100Again = group.render(100);
+		expect(group.render(100)).toBe(at100Again);
 
 		// Clicking the summary opens the group so the user can see and click the failed row.
 		setToolGroupExpand("lines");
