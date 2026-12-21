@@ -1,20 +1,35 @@
 import type { UsageCall } from "./core/call";
 import { PriceBook } from "./core/prices/book";
 import { CURATED } from "./core/prices/data";
-import { bundledCatalog, PRICES_VERSION } from "./core/prices/snapshot";
+import { bundledCatalog, PRICES_VERSION as CATALOG_VERSION } from "./core/prices/snapshot";
+import type { CuratedModel, VendorPrices } from "./core/prices/types";
 import { type Cost, modelKey, type ToolCall, type Turn, UNKNOWN_MODEL } from "./record";
 
 /**
  * Prices come from Broski's shared stats core (`core/`, see sync-core.ts): each vendor's own pricing page, dated,
  * then the LiteLLM and models.dev catalogs bundled with it. A model none of them lists is unpriced, never guessed.
+ * Google's gemini-helium card is added here until the shared core carries it; the rates match gemini-4-hydrogen.
  */
 
-export { PriceBook, PRICES_VERSION };
+const HELIUM: CuratedModel = {
+	id: "gemini-4-helium",
+	aliases: ["gemini-helium"],
+	periods: [{ rates: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite5m: 1.5, cacheWrite1h: 1.5 } }],
+};
+
+const CURATED_WITH_HELIUM: readonly VendorPrices[] = CURATED.map((vendor) =>
+	vendor.vendor === "google" ? { ...vendor, models: [...vendor.models, HELIUM] } : vendor,
+);
+
+/** Changes with the extra card too, so a ledger priced before helium existed is read again. */
+export const PRICES_VERSION = `${CATALOG_VERSION}+google-gemini-helium:1.5/7.5/0.075`;
+
+export { PriceBook };
 
 let book: PriceBook | undefined;
 
 export function priceBook(): PriceBook {
-	book ??= new PriceBook(CURATED, bundledCatalog());
+	book ??= new PriceBook(CURATED_WITH_HELIUM, bundledCatalog());
 	return book;
 }
 

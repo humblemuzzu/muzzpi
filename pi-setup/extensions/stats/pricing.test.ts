@@ -59,6 +59,21 @@ test("the bundled book prices from vendors' pages at the date of the call", () =
 	expect(read("2026-10-07T00:00:00Z")).toBeCloseTo(0.1, 12);
 });
 
+test("gemini-helium is priced at Google's list rate, both spellings and effort suffixes, through every provider that serves it", () => {
+	const rates = (provider: string, model: string) =>
+		priceCall(priceBook(), call({ provider, model, tokens: tokens(1e6, 0, 0, 0, 1e6, 0) })).cost;
+	for (const provider of ["google", "antigravity", "agy"]) {
+		for (const model of ["gemini-helium", "gemini-helium-high", "gemini-helium-xhigh", "gemini-4-helium", "gemini-4-helium-high"]) {
+			const helium = rates(provider, model);
+			expect(helium.input).toBeCloseTo(1.5, 12);
+			expect(helium.output).toBeCloseTo(7.5, 12);
+		}
+	}
+	const xhigh = priceCall(priceBook(), call({ provider: "google", model: "gemini-4-helium", tokens: tokens(0, 1e6, 0, 0, 0, 0) }));
+	expect(xhigh.unpriced).toBe(false);
+	expect(xhigh.cost.cacheRead).toBeCloseTo(0.075, 12);
+});
+
 test("callTurn keys the turn by provider and model, folding Anthropic's dated ids, and keeps its outcome", () => {
 	const c = call({ model: "claude-opus-5-20261001", tokens: tokens(10, 20, 40, 30, 50, 5), error: true, durationMs: 900 });
 	expect(callTurn(c, priceCall(PRICES, c), [{ name: "bash", args: {} }])).toMatchObject({

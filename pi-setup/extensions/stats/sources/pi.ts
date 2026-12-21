@@ -132,6 +132,27 @@ function addCall(rec: SessionRecord, entry: any, call: UsageCall, env: LineEnv):
 	}
 }
 
+/** The agy-acp bridge (`provider: antigravity`): the agy source reads those conversations in full, so pi skips its copies. */
+const BRIDGED_PROVIDER = "antigravity";
+
+function isBridged(call: UsageCall): boolean {
+	return call.provider.trim().toLowerCase() === BRIDGED_PROVIDER;
+}
+
+function withoutBridgedRun(run: PiRun): PiRun {
+	const calls = run.calls.filter((call) => !isBridged(call));
+	if (calls.length === run.calls.length) return run;
+	const turns = calls.length === 0 ? 0 : run.calls.length === run.turns ? calls.length : run.turns;
+	return { ...run, calls, turns };
+}
+
+function withoutBridged(usage: PiEntryUsage): PiEntryUsage {
+	const calls = usage.calls.filter((call) => !isBridged(call));
+	const runs = usage.runs.map(withoutBridgedRun);
+	if (calls.length === usage.calls.length && runs.every((run, i) => run === usage.runs[i])) return usage;
+	return { calls, runs, children: usage.children };
+}
+
 function addUsage(rec: SessionRecord, entry: any, usage: PiEntryUsage, env: LineEnv): void {
 	for (const child of usage.children) rec.dedup[`c:${child}`] = "";
 	if (usage.runs.length) {
@@ -214,7 +235,7 @@ export function piLine(rec: SessionRecord, line: string, env: LineEnv, children:
 	}
 	const ms = msOf(entry.timestamp);
 	if (!Number.isFinite(ms)) return;
-	addUsage(rec, entry, usage, env);
+	addUsage(rec, entry, withoutBridged(usage), env);
 	const counted = st.pi.skipBeforeMs === undefined || ms >= st.pi.skipBeforeMs;
 	onEntry(rec, entry, ms, counted, ctx);
 }

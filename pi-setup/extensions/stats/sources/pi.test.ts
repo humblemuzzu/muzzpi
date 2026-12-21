@@ -91,6 +91,47 @@ test("a turn pi recorded at $0 is priced from the catalog and marked estimated",
 	expect(u[U.estimated]).toBe(5);
 });
 
+describe("antigravity's agy-acp bridge", () => {
+	const ant = (ms: number, model: string) =>
+		entry("message", ms, {
+			message: { role: "assistant", provider: "antigravity", model, usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } }, content: [] },
+		});
+	const run = (model: string, provider: string) => ({
+		agent: "chad",
+		label: "x",
+		continueId: "chad-ag",
+		status: "done",
+		durationMs: 1000,
+		toolCount: 1,
+		files: [],
+		model,
+		usage: { input: 9, output: 3, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 1 },
+		messages: [{ role: "assistant", provider, model: "gemini-helium", usage: { input: 9, output: 3, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } } }],
+	});
+
+	test("its turns and sub-agent calls are the agy conversations' to count, not pi's", () => {
+		const rec = readLines(spec, "/s/ag.jsonl", [
+			header("ag", T0),
+			ant(T0, "gemini-helium"),
+			assistant(T0 + 1000, { input: 10, output: 100, cacheRead: 30_000, cacheWrite: 0, cost: { total: 1.5 } }),
+			ant(T0 + 2000, "gemini-4-neon"),
+		]);
+		expect(Object.keys(rec.usage)).toEqual([`${DAY}\tanthropic/claude-opus-5\tunknown`]);
+		expect(rec.usage[`${DAY}\tanthropic/claude-opus-5\tunknown`][U.cost]).toBe(1.5);
+	});
+
+	test("an antigravity sub-agent run keeps its run, says nothing about what it cost", () => {
+		const rec = readLines(spec, "/s/ag-run.jsonl", [
+			header("ag2", T0),
+			toolResult(T0, "chad", { details: { runs: [run("antigravity/gemini-helium", "antigravity")] } }),
+		]);
+		const e = rec.agents[`${DAY}\tchad\tgemini-helium`];
+		expect(e[A.runs]).toBe(1);
+		expect(e[A.cost]).toBe(0);
+		expect(e[A.turns]).toBe(0);
+	});
+});
+
 test("an [opencode] import is marked as OpenCode's and counts nothing", () => {
 	const rec = readLines(spec, "/s/c.jsonl", [
 		header("s3", T0),
