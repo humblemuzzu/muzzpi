@@ -76,10 +76,14 @@ export function prepareScreenshotArguments(input: unknown): unknown {
 	if (!input || typeof input !== "object" || Array.isArray(input)) return input;
 	const args = input as Record<string, unknown>;
 	const keys = Object.keys(args);
-	if (typeof args.target !== "number" && !keys.some((key) => RETIRED_KEYS.has(key))) return input;
+	const needsWork =
+		typeof args.target === "number" ||
+		typeof args.region === "string" ||
+		keys.some((key) => RETIRED_KEYS.has(key) || args[key] === null || args[key] === undefined);
+	if (!needsWork) return input;
 
 	const out: Record<string, unknown> = {};
-	for (const key of keys) if (!RETIRED_KEYS.has(key)) out[key] = args[key];
+	for (const key of keys) if (!RETIRED_KEYS.has(key) && args[key] !== undefined && args[key] !== null) out[key] = args[key];
 	const named = [args.app, args.window_title].filter((v) => v !== undefined && v !== null && v !== "").join(" ");
 	const target =
 		args.target ??
@@ -89,6 +93,15 @@ export function prepareScreenshotArguments(input: unknown): unknown {
 		(args.display !== undefined ? `screen ${args.display}` : undefined);
 	if (target !== undefined) out.target = String(target);
 	if (out.wait_ms === undefined && args.delay_ms !== undefined) out.wait_ms = args.delay_ms;
+	if (typeof out.region === "string") {
+		const trimmed = out.region.trim();
+		if (trimmed.startsWith("[")) {
+			try {
+				const parsed = JSON.parse(trimmed);
+				if (Array.isArray(parsed)) out.region = parsed.map((n) => (typeof n === "string" ? Number(n) : n));
+			} catch {}
+		}
+	}
 	return out;
 }
 

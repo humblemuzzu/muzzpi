@@ -108,8 +108,11 @@ describe("read", () => {
 		expect([open.content[0].text, open.structuredContent]).toEqual(["2: b", "b"]);
 		expect((await run({ path: file("empty.txt", "") })).content[0].text).toBe("(empty file)");
 		const past = await run({ path: file("short.txt", "one\n"), read_range: [5, 9] });
-		expect(past.isError).toBe(true);
+		expect(past.isError).toBeUndefined();
+		expect(past.content[0].text).toContain("EOF:");
 		expect(past.content[0].text).toContain("the file has only 1 line");
 		expect((await run({ path: file("short.txt", "one\n"), read_range: [5, 2] })).content[0].text).toContain("is backwards");
+		expect((await run({ path: file(".env.prod.example", "API_URL=https://example.com\n") })).isError).toBeUndefined();
+		expect((await run({ path: file(".env.prod", "SECRET=123\n") })).isError).toBe(true);
 	});
 });

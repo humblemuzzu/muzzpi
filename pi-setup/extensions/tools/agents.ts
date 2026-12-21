@@ -7,6 +7,7 @@ import type { AgentRuns } from "./lib/agent-runs";
 import type { BashJobs } from "./lib/bash-jobs";
 import { normalizeForDisplay } from "./lib/box-format";
 import { renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
+import { softPrepareArguments } from "./lib/tool-args";
 import { stringList } from "./lib/params";
 import { SUB_AGENT_TOOLS_ENV } from "./lib/sub-agent-prompt";
 
@@ -27,6 +28,11 @@ export function createAgentsTool(runs: AgentRuns, jobs: BashJobs): ToolDefinitio
 		parameters: Type.Object({
 			action: Type.Unsafe<(typeof ACTIONS)[number]>({ type: "string", enum: [...ACTIONS], description: "list or stop." }),
 			ids: Type.Optional(Type.Array(Type.String(), { description: `stop only: ${child ? "job ids" : "continueIds or job ids"}, or ["all"].` })),
+		}),
+
+		prepareArguments: softPrepareArguments({
+			action: { values: { list: ["ls", "status"], stop: ["kill", "cancel", "abort"] } },
+			ids: { aliases: ["id", "continueId", "continue_id"], list: true },
 		}),
 
 		renderShell: TOOL_SHELL,

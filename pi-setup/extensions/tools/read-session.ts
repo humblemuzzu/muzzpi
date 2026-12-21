@@ -20,6 +20,7 @@ import { toolError } from "./lib/run-sub-agent";
 import { buildTranscript, findSessionFile, fitLimit, renderTranscript, splitTranscript, type Part, type Transcript } from "./lib/session-transcript";
 import { clip, renderSubAgentResult, subAgentResult, type SingleResult } from "./lib/sub-agent-render";
 import { renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
+import { softPrepareArguments, THINKING_SPEC } from "./lib/tool-args";
 
 /** measured 3.1–3.5 on real transcripts with DeepSeek's tokenizer; under the low end keeps a read inside the window */
 const CHARS_PER_TOKEN = 3.0;
@@ -208,6 +209,16 @@ export function createReadSessionTool(config: ReadSessionConfig = {}): ToolDefin
 				}),
 			),
 			...modelParams(models, "read_session"),
+		}),
+
+		prepareArguments: softPrepareArguments({
+			session_id: { aliases: ["sessionId", "id", "continueId", "continue_id"] },
+			goal: { aliases: ["prompt", "question", "query", "task"] },
+			last_turns: { aliases: ["lastTurns"], number: true },
+			leaf_id: { aliases: ["leafId"] },
+			around_entry: { aliases: ["aroundEntry"] },
+			model: {},
+			thinking: THINKING_SPEC,
 		}),
 
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {

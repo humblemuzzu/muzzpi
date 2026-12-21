@@ -17,6 +17,7 @@ import { GITIGNORE_NOTE, rgFilesNarrowed, rgLocation } from "./lib/rg";
 import { askSearchd, searchdNotices } from "./lib/searchd";
 import { boxRendererWindowed, COLLAPSED_EXCERPTS, textSection } from "./lib/box-format";
 import { compactPath, renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
+import { softPrepareArguments } from "./lib/tool-args";
 import { getText } from "./lib/tui";
 
 const DEFAULT_LIMIT = 500;
@@ -113,6 +114,14 @@ export function createGlobTool(): ToolDefinition {
 			),
 		}),
 
+		prepareArguments: softPrepareArguments({
+			filePattern: { aliases: ["glob", "name", "query"] },
+			pattern: {},
+			path: { aliases: ["dir", "directory", "root", "folder"] },
+			limit: { number: true },
+			offset: { number: true },
+		}),
+
 		renderShell: TOOL_SHELL,
 
 		renderCall(args: any, theme: any, context: any) {
@@ -151,13 +160,7 @@ export function createGlobTool(): ToolDefinition {
 		},
 
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			const globPattern = params.filePattern ?? params.pattern;
-			if (!globPattern) {
-				return {
-					content: [{ type: "text" as const, text: 'filePattern is required, e.g. { filePattern: "**/*.ts" }' }],
-					isError: true,
-				} as any;
-			}
+			const globPattern = params.filePattern ?? params.pattern ?? "**/*";
 			const searchPath = params.path
 				? (path.isAbsolute(params.path) ? params.path : path.resolve(ctx.cwd, params.path))
 				: ctx.cwd;

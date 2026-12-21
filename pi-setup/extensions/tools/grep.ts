@@ -14,6 +14,7 @@
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import { createInterface, type Interface } from "node:readline";
@@ -23,6 +24,7 @@ import { Type } from "@sinclair/typebox";
 import { headTail } from "./lib/output-buffer";
 import { boxRendererWindowed, osc8Link, type BoxSection, type BoxLine, type Excerpt } from "./lib/box-format";
 import { compactPath, renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
+import { softPrepareArguments } from "./lib/tool-args";
 import { getText, getContainer } from "./lib/tui";
 import { GITIGNORE_NOTE, rgFiles, rgLocation } from "./lib/rg";
 import { askSearchd, searchdNotices } from "./lib/searchd";
@@ -134,6 +136,11 @@ export function createGrepTool(): ToolDefinition {
 					description: "The file or directory to search in (default: current directory).",
 				}),
 			),
+			paths: Type.Optional(
+				Type.Array(Type.String(), {
+					description: "Multiple files or directories to search in.",
+				}),
+			),
 			glob: Type.Optional(
 				Type.String({
 					description: "Glob that filters which files are searched (e.g., '**/*.ts'), relative to `path`.",
@@ -166,11 +173,23 @@ export function createGrepTool(): ToolDefinition {
 			),
 		}),
 
+		prepareArguments: softPrepareArguments({
+			pattern: { aliases: ["query", "regex", "search", "text"] },
+			path: { aliases: ["dir", "directory", "file_path", "filePath", "folder"] },
+			paths: { list: true },
+			glob: { aliases: ["include", "filePattern"] },
+			literal: { aliases: ["fixedStrings", "fixed_strings"], boolean: true },
+			caseSensitive: { aliases: ["case_sensitive"], boolean: true },
+			ignoreCase: { aliases: ["ignore_case", "i"], boolean: true },
+			context: { aliases: ["contextLines", "context_lines"], number: true },
+			limit: { aliases: ["maxResults", "max_results"], number: true },
+		}),
+
 		renderShell: TOOL_SHELL,
 
 		renderCall(args: any, theme: any, context: any) {
 			const pattern = args.pattern || "...";
-			const searchPath = args.path || args.glob || ".";
+			const searchPath = Array.isArray(args.paths) && args.paths.length > 0 ? args.paths.join(", ") : args.path || args.glob || ".";
 			const shortened = compactPath(searchPath, context?.cwd);
 			const linkedPath = typeof searchPath === "string" && searchPath.startsWith("/") ? osc8Link(`file://${searchPath}`, shortened) : shortened;
 			const caseSuffix = args.caseSensitive === false || args.ignoreCase === true ? " -i" : "";
@@ -178,21 +197,38 @@ export function createGrepTool(): ToolDefinition {
 		},
 
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			const searchPath = params.path
-				? path.isAbsolute(params.path)
-					? params.path
-					: path.resolve(ctx.cwd, params.path)
-				: ctx.cwd;
+			const resolveOne = (p: string) => (path.isAbsolute(p) ? p : path.resolve(ctx.cwd, p));
+			let multiTargets: string[] | undefined;
+			if (Array.isArray(params.paths) && params.paths.length > 0) {
+				const resolved = params.paths.map((p: string) => resolveOne(p));
+				for (const r of resolved) {
+					if (!fs.existsSync(r)) {
+						return { content: [{ type: "text" as const, text: `path not found: ${r}` }], isError: true } as any;
+					}
+				}
+				multiTargets = resolved;
+			} else if (typeof params.path === "string" && params.path.includes(" ")) {
+				const single = resolveOne(params.path);
+				if (!fs.existsSync(single)) {
+					const parts = params.path.trim().split(/\s+/).filter(Boolean);
+					if (parts.length > 1) {
+						const resolved = parts.map(resolveOne);
+						if (resolved.every((r) => fs.existsSync(r))) multiTargets = resolved;
+					}
+				}
+			}
+
+			const searchPath = params.path ? resolveOne(params.path) : ctx.cwd;
 			const contextLines = clampInt(params.context, 0, MAX_CONTEXT_LINES, DEFAULT_CONTEXT_LINES);
 			const maxMatches = clampInt(params.limit, 1, MAX_COLLECT_MATCHES, MAX_COLLECT_MATCHES);
-			const where = rgLocation(searchPath);
+			const where = multiTargets ? { cwd: ctx.cwd, target: "." } : rgLocation(searchPath);
 			if ("error" in where) {
 				return { content: [{ type: "text" as const, text: where.error }], isError: true } as any;
 			}
 			const rgCwd = where.cwd;
 			const ignoreCase = params.caseSensitive === false || params.ignoreCase === true;
 
-			const sd = where.target === "."
+			const sd = !multiTargets && where.target === "."
 				? await askSearchd({
 					op: "grep",
 					dir: rgCwd,
@@ -203,7 +239,7 @@ export function createGrepTool(): ToolDefinition {
 					limit: maxMatches,
 					glob: params.glob,
 				}, signal)
-				: { fallback: "a single file is searched by rg" };
+				: { fallback: multiTargets ? "multiple paths searched by rg" : "a single file is searched by rg" };
 			if (signal?.aborted) {
 				return { content: [{ type: "text" as const, text: "search aborted" }], isError: true } as any;
 			}
@@ -474,7 +510,8 @@ export function createGrepTool(): ToolDefinition {
 				if (ignoreCase) args.push("--ignore-case");
 				if (params.literal) args.push("--fixed-strings");
 				if (params.glob) args.push("--glob", params.glob);
-				args.push("--", params.pattern, where.target);
+				if (multiTargets) args.push("--", params.pattern, ...multiTargets);
+				else args.push("--", params.pattern, where.target);
 
 				child = spawn("rg", args, { cwd: rgCwd, stdio: ["ignore", "pipe", "pipe"] });
 				rl = createInterface({ input: child.stdout! });

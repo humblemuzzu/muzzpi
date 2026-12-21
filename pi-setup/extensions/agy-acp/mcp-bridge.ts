@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { JsonObject, Tool } from "@earendil-works/pi-ai";
 import { isRecord, type AcpMcpHttpServer } from "./protocol";
@@ -15,7 +15,7 @@ const DEFAULT_POLL_WAIT_MS = 110_000;
 const DEFAULT_HARD_TTL_MS = 30 * 60 * 1_000;
 const RESOLVED_CALL_RETAIN_MS = 5 * 60_000;
 
-const ALWAYS_LOAD_PI_TOOLS = new Set([
+export const ALWAYS_LOAD_PI_TOOLS = new Set([
 	"bash",
 	"read",
 	"codemode",
@@ -29,16 +29,10 @@ const ALWAYS_LOAD_PI_TOOLS = new Set([
 	"chad",
 	"delegate",
 	"agents",
+	"review_code",
 	"read_web_page",
 	"web_search",
-	"read_session",
-	"search_sessions",
-	"computer",
 	"commit",
-	"screenshot",
-	"mpl_render",
-	"undo_edit",
-	"redo_edit",
 ]);
 
 const READ_ONLY_PI_TOOLS = new Set([
@@ -164,8 +158,9 @@ class BridgeRouteImpl implements McpBridgeRoute {
 	constructor(
 		private readonly bridge: PiMcpBridge,
 		tools: readonly Tool[],
+		routeId?: string,
 	) {
-		this.id = randomBytes(12).toString("hex");
+		this.id = routeId ?? randomBytes(12).toString("hex");
 		this.token = randomBytes(24).toString("hex");
 		this.sessionId = randomBytes(16).toString("hex");
 		this.setTools(tools);
@@ -408,8 +403,13 @@ export class PiMcpBridge {
 		return this.port !== undefined ? `http://127.0.0.1:${this.port}` : undefined;
 	}
 
-	createRoute(tools: readonly Tool[]): McpBridgeRoute {
-		const route = new BridgeRouteImpl(this, tools);
+	createRoute(tools: readonly Tool[], sessionHint?: string): McpBridgeRoute {
+		let preferredId: string | undefined;
+		if (sessionHint) {
+			const candidate = createHash("sha256").update(sessionHint).digest("hex").slice(0, 24);
+			if (!this.routes.has(candidate)) preferredId = candidate;
+		}
+		const route = new BridgeRouteImpl(this, tools, preferredId);
 		this.routes.set(route.id, route);
 		return route;
 	}

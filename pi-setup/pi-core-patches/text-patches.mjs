@@ -949,6 +949,10 @@ export const PATCHES = [
 				frontmatterCachePrelude("Skill", "skills-frontmatter.json", "skill") + "function loadSkillFromFile(filePath, source) {",
 			],
 			[
+				'            ? "Use the read tool to load a skill\'s file when the task matches its description."',
+				'            ? "Use the skill tool to load a skill when the task matches its description." // LOCAL PATCH (muzzpi)',
+			],
+			[
 				String.raw`    let rawContent;
     try {
         rawContent = readFileSync(filePath, "utf-8");

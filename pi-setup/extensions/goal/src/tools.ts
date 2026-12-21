@@ -59,6 +59,30 @@ function throwToolError(message: string): never {
   throw new Error(message);
 }
 
+function cleanGoalArgs(raw: unknown, aliases: Record<string, string>, statusMap?: Record<string, string>): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (v === undefined || v === null) continue;
+    const key = aliases[k] ?? k;
+    if (!(key in out)) out[key] = v;
+  }
+  if (typeof out.token_budget === "string" && out.token_budget.trim() !== "") {
+    const n = Number(out.token_budget.trim());
+    if (Number.isFinite(n)) out.token_budget = n;
+  }
+  if (typeof out.replace_existing === "string") {
+    const lower = out.replace_existing.trim().toLowerCase();
+    if (lower === "true") out.replace_existing = true;
+    else if (lower === "false") out.replace_existing = false;
+  }
+  if (statusMap && typeof out.status === "string") {
+    const mapped = statusMap[out.status.trim().toLowerCase()];
+    if (mapped) out.status = mapped;
+  }
+  return out;
+}
+
 export function registerGoalTools(pi: ExtensionAPI, host: ToolHost): void {
   const policy = parseTokenBudgetPolicy(process.env.PI_CODEX_GOAL_TOKEN_BUDGET_POLICY);
   pi.registerTool({
@@ -79,6 +103,14 @@ export function registerGoalTools(pi: ExtensionAPI, host: ToolHost): void {
     description: "Create a long-running goal, pursued until complete or blocked.",
     promptGuidelines: TOOL_PROMPT_GUIDELINES,
     parameters: createGoalParams(policy),
+    prepareArguments: (args: unknown) =>
+      cleanGoalArgs(args, {
+        goal: "objective",
+        prompt: "objective",
+        task: "objective",
+        tokenBudget: "token_budget",
+        replaceExisting: "replace_existing",
+      }),
     executionMode: "sequential",
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const current = host.getGoal();
@@ -108,6 +140,12 @@ export function registerGoalTools(pi: ExtensionAPI, host: ToolHost): void {
       "Mark the goal complete after an evidence-backed audit, waiting with a reason while background work that reports back by itself runs, or blocked with a reason when missing input or external work stops progress. A waiting goal resumes on new input or that result; a blocked goal only on an explicit /goal resume.",
     promptGuidelines: TOOL_PROMPT_GUIDELINES,
     parameters: UpdateGoalParams,
+    prepareArguments: (args: unknown) =>
+      cleanGoalArgs(
+        args,
+        { message: "reason", note: "reason" },
+        { done: "complete", completed: "complete", wait: "waiting", block: "blocked" },
+      ),
     executionMode: "sequential",
     async execute(toolCallId, params, _signal, _onUpdate, ctx) {
       if (params.status !== "complete" && params.status !== "blocked" && params.status !== "waiting") {

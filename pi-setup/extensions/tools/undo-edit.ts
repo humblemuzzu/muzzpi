@@ -30,6 +30,7 @@ import {
 } from "./lib/file-tracker";
 import { boxRendererWindowed, COLLAPSED_EXCERPTS, textSection } from "./lib/box-format";
 import { compactPath, renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
+import { softPrepareArguments } from "./lib/tool-args";
 import { withFileLock } from "./lib/mutex";
 import { resolveWithVariants } from "./read";
 import { osc8Link, renderBoxedText } from "./lib/box-format";
@@ -104,6 +105,12 @@ export function createUndoEditTool(): ToolDefinition {
 						"Undo even if the file has been modified by something other than this tool since. Those modifications are not recorded anywhere and will be lost.",
 				}),
 			),
+		}),
+
+		prepareArguments: softPrepareArguments({
+			path: { aliases: ["file_path", "filePath", "file"] },
+			scope: { values: { call: ["all"], file: ["single"] } },
+			force: { boolean: true },
 		}),
 
 		renderShell: TOOL_SHELL,
@@ -426,6 +433,11 @@ export function createRedoEditTool(): ToolDefinition {
 						"Re-apply even if the file has been modified by something other than this tool since the undo. Those modifications are not recorded anywhere and will be lost.",
 				}),
 			),
+		}),
+
+		prepareArguments: softPrepareArguments({
+			path: { aliases: ["file_path", "filePath", "file"] },
+			force: { boolean: true },
 		}),
 
 		renderShell: TOOL_SHELL,

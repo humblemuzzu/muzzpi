@@ -15,6 +15,7 @@ import { Type } from "@sinclair/typebox";
 import { resolveWithVariants, listDirectory, type ReadLimits } from "./read";
 import { boxRendererWindowed, COLLAPSED_EXCERPTS, osc8Link, textSection } from "./lib/box-format";
 import { compactPath, renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
+import { softPrepareArguments } from "./lib/tool-args";
 import { getText } from "./lib/tui";
 
 export function createLsTool(limits: ReadLimits): ToolDefinition {
@@ -30,6 +31,10 @@ export function createLsTool(limits: ReadLimits): ToolDefinition {
 					description: "Directory to list: absolute, relative to the working directory, or ~/... Defaults to cwd.",
 				}),
 			),
+		}),
+
+		prepareArguments: softPrepareArguments({
+			path: { aliases: ["dir", "directory", "folder", "file_path", "filePath"] },
 		}),
 
 		renderShell: TOOL_SHELL,

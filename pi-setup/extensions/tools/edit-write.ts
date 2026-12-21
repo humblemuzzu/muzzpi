@@ -14,6 +14,7 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { createEditToolDefinition, createWriteToolDefinition, type ToolDefinition } from "@mariozechner/pi-coding-agent";
 import { renderChangeCall, renderChangeResult, type FileChangeSummary } from "./lib/change-render";
+import { resolveFuzzyEdits } from "./lib/edit-match";
 import { TOOL_SHELL } from "./lib/tool-view";
 import { discardChange, saveChange, simpleDiff } from "./lib/file-tracker";
 import { withProcessLock } from "./lib/file-lock";
@@ -462,10 +463,12 @@ export function createEditTool(): ToolDefinition {
 				const current = await readIfExists(target).catch(() => undefined);
 				if (current !== undefined) assertUnchangedSinceSeen(ctx.sessionManager.getSessionId(), target);
 				const requested: Edit[] = Array.isArray(input.edits) ? input.edits : [];
-				const escapes = current === undefined ? { edits: requested, notes: [] } : resolveEscapes(requested, toLF(current), target);
-				const edits = escapes.edits;
-				if (current !== undefined) assertNoNewControls(edits, toLF(current));
-				if (escapes.notes.length > 0) input = { ...input, edits };
+				const currentLF = current === undefined ? undefined : toLF(current);
+				const escapes = currentLF === undefined ? { edits: requested, notes: [] } : resolveEscapes(requested, currentLF, target);
+				const fuzzy = currentLF === undefined ? { edits: escapes.edits, matchedFuzzily: 0 } : resolveFuzzyEdits(escapes.edits, currentLF);
+				const edits = fuzzy.edits;
+				if (currentLF !== undefined) assertNoNewControls(edits, currentLF);
+				if (escapes.notes.length > 0 || fuzzy.matchedFuzzily > 0) input = { ...input, edits };
 				let before: string | undefined;
 				let change: FileChangeSummary | undefined;
 				const operations = {

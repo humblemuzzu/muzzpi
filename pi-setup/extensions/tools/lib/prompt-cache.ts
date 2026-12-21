@@ -101,7 +101,10 @@ function digest(value: unknown): { hash: string; breakpoint: boolean } {
 export function prefixDigest(payload: Record<string, unknown>): PrefixDigest {
 	const messages = (Array.isArray(payload.messages) ? payload.messages : []).map(digest);
 	const last = messages.findLastIndex((message) => message.breakpoint);
-	return { tools: digest(payload.tools).hash, system: digest(payload.system).hash, messages: messages.map((m) => m.hash), cached: last + 1 };
+	// Providers with automatic prefix caching (DeepSeek, Fireworks) send no cache_control markers:
+	// compare the full previous message prefix instead of slicing 0 messages.
+	const cached = last >= 0 ? last + 1 : messages.length;
+	return { tools: digest(payload.tools).hash, system: digest(payload.system).hash, messages: messages.map((m) => m.hash), cached };
 }
 
 export interface PrefixBreak {

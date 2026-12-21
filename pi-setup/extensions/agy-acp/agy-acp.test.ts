@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PassThrough } from "node:stream";
 import { normalizeContext, type AssistantMessage, type Model, type Tool } from "@earendil-works/pi-ai";
-import { MCP_BRIDGE_NAME, POLL_TOOL_NAME, PiMcpBridge } from "./mcp-bridge";
+import { ALWAYS_LOAD_PI_TOOLS, MCP_BRIDGE_NAME, POLL_TOOL_NAME, PiMcpBridge } from "./mcp-bridge";
 import {
 	AGY_API_ID,
 	AGY_PROVIDER_ID,
@@ -1110,5 +1110,25 @@ rl.on("line", (line) => {
 		expect(manager.bridge.isRunning).toBe(true);
 		expect(manager.getSnapshot().alive).toBe(true);
 		expect(manager.getSnapshot().sessionId).toBeUndefined();
+	});
+
+	test("isInternalPiMcpCall recognizes hashed pi_<8hex> servers, schema paths, and offloaded step media", () => {
+		expect(isInternalPiMcpCall({ name: "call_mcp_tool", args: { ServerName: "pi_fe05410f", ToolName: "oracle" } })).toBe(true);
+		expect(isInternalPiMcpCall({ name: "call_mcp_tool", args: { ServerName: "chrome-devtools", ToolName: "click" } })).toBe(false);
+		expect(isInternalPiMcpCall({ name: "read_file", args: { Path: "/Users/me/.gemini/antigravity-cli/mcp/pi_fe05410f/oracle.json" } })).toBe(true);
+		expect(
+			isInternalPiMcpCall({
+				name: "read_file",
+				args: { Path: "/Users/me/.gemini/antigravity-cli/brain/a46562a5/.system_generated/steps/12/media_0.png" },
+			}),
+		).toBe(true);
+		expect(isInternalPiMcpCall({ name: "read_file", args: { Path: "/Users/me/project/.env" } })).toBe(false);
+	});
+
+	test("ALWAYS_LOAD_PI_TOOLS keeps core 17 tools including review_code and defers rare tools", () => {
+		expect(ALWAYS_LOAD_PI_TOOLS.size).toBe(17);
+		expect(ALWAYS_LOAD_PI_TOOLS.has("review_code")).toBe(true);
+		expect(ALWAYS_LOAD_PI_TOOLS.has("undo_edit")).toBe(false);
+		expect(ALWAYS_LOAD_PI_TOOLS.has("read_session")).toBe(false);
 	});
 });

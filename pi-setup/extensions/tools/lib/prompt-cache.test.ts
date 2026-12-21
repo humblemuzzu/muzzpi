@@ -166,6 +166,14 @@ describe("where a request stops repeating the last one", () => {
 		expect(check(request([image(big)]), request([image(big), reply("ok")]))).toBeUndefined();
 		expect(check(request([image(big)]), request([image(`B${big.slice(1)}`)]))).toEqual({ part: "message", index: 0, role: "user" });
 	});
+
+	test("detects prefix breaks on automatic-caching providers without cache_control breakpoints (DeepSeek/Fireworks)", () => {
+		const ds1 = { model: "deepseek-flash", tools: [{ name: "read" }], messages: [{ role: "system", content: "sys" }, { role: "user", content: "hi" }] };
+		const ds2 = { model: "deepseek-flash", tools: [{ name: "read" }], messages: [{ role: "system", content: "sys" }, { role: "user", content: "hi" }, { role: "assistant", content: "yo" }] };
+		const dsMutated = { model: "deepseek-flash", tools: [{ name: "read" }], messages: [{ role: "system", content: "CHANGED" }, { role: "user", content: "hi" }, { role: "assistant", content: "yo" }] };
+		expect(check(ds1, ds2)).toBeUndefined();
+		expect(check(ds1, dsMutated)).toEqual({ part: "message", index: 0, role: "system" });
+	});
 });
 
 describe("KeepAlive", () => {

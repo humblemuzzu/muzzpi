@@ -12,6 +12,7 @@ import { Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { type BoxSection, type Excerpt, boxRendererWindowed } from "./lib/box-format";
 import { renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
+import { softPrepareArguments } from "./lib/tool-args";
 import { type BranchResult, branchesOf, createSlicer, defaultSessionIndex, type SessionIndex } from "./lib/session-index";
 
 const MAX_RESULTS = 50;
@@ -252,6 +253,15 @@ export function createSearchSessionsTool(index: SessionIndex = defaultSessionInd
             "Search across all workspaces instead of just the current one.",
         }),
       ),
+    }),
+
+    prepareArguments: softPrepareArguments({
+      keyword: { aliases: ["query", "search", "text"] },
+      file: { aliases: ["path", "file_path"] },
+      after: {},
+      before: {},
+      workspace: { aliases: ["cwd"] },
+      all_workspaces: { aliases: ["allWorkspaces"], boolean: true },
     }),
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {

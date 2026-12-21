@@ -12,6 +12,7 @@ import { Type } from "@sinclair/typebox";
 import { emptyAgentModels, mainRoute, modelParams, resolveRoute, type AgentModels, type ModelRoute } from "./lib/agent-models";
 import { osc8Link } from "./lib/box-format";
 import { formatBytesCompact, renderCompactCall, renderCompactResult, singleLine, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
+import { softPrepareArguments, THINKING_SPEC } from "./lib/tool-args";
 import { getExtensionConfig } from "./lib/config";
 import { runSubAgent, toolError } from "./lib/run-sub-agent";
 import { renderSubAgentResult } from "./lib/sub-agent-render";
@@ -322,6 +323,18 @@ export function createReadWebPageTool(config: ReadWebPageConfig = {}): ToolDefin
 				}),
 			),
 			...modelParams(models, "read_web_page"),
+		}),
+
+		prepareArguments: softPrepareArguments({
+			url: { aliases: ["uri", "href", "link"] },
+			format: { values: { markdown: ["md", "text"], json: [] } },
+			links: { boolean: true },
+			start_index: { aliases: ["startIndex", "offset"], number: true },
+			max_length: { aliases: ["maxLength", "limit"], number: true },
+			prompt: { aliases: ["question"] },
+			objective: {},
+			model: {},
+			thinking: THINKING_SPEC,
 		}),
 
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""How pi's Claude sessions used the prompt cache: what was rebuilt after the cache
-expired, what the gap was, the 1h share of writes, cache warms and compactions.
+"""How pi's sessions used the prompt cache across providers (antigravity, deepseek,
+fireworks, anthropic): hit rates, TTL drops, unexpected prefix breaks, keep-alive
+reads and compactions.
 
-    python3 pi-setup/cache-report.py                 # the last 7 days, main sessions and sub-agents
-    python3 pi-setup/cache-report.py --since 2026-10-20
+    python3 pi-setup/cache-report.py                 # last 7 days, all providers
+    python3 pi-setup/cache-report.py --provider antigravity --since 2026-12-17
 """
 import argparse
 import collections
@@ -23,13 +24,13 @@ def parse_time(value):
         return None
 
 
-def read_session(path, since):
+def read_session(path, since, provider_filter):
     turns, warms, compactions = [], [], []
     previous = None
     woken_by = None
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
-            if '"cacheWrite"' not in line and '"compaction"' not in line and '"agent-result"' not in line and '"bash-job"' not in line:
+            if '"usage"' not in line and '"compaction"' not in line and '"agent-result"' not in line and '"bash-job"' not in line:
                 continue
             try:
                 entry = json.loads(line)
@@ -40,6 +41,7 @@ def read_session(path, since):
                 continue
             if entry.get("type") == "compaction":
                 compactions.append({"tokens": entry.get("tokensBefore") or 0, "capture": (entry.get("details") or {}).get("fromCapture")})
+                previous = None
                 continue
             if entry.get("type") == "custom_message" and entry.get("customType") in ("agent-result", "bash-job"):
                 woken_by = "a background agent" if entry.get("customType") == "agent-result" else "a background bash job"
@@ -49,22 +51,35 @@ def read_session(path, since):
                 continue
             if entry.get("type") == "custom" and entry.get("customType") == "cache-ping":
                 data = entry.get("data") or {}
-                if data.get("provider") in (None, "anthropic"):
+                if provider_filter == "all" or data.get("provider") in (None, provider_filter):
                     warms.append(data.get("usage") or {})
                 continue
             message = entry.get("message") or {}
             usage = message.get("usage") or {}
-            if message.get("role") != "assistant" or message.get("provider") != "anthropic" or not usage:
+            provider = message.get("provider") or "unknown"
+            model = message.get("model") or "unknown"
+            if message.get("role") != "assistant" or not usage:
+                continue
+            if provider_filter != "all" and provider != provider_filter:
                 continue
             tools = [block.get("name") for block in message.get("content") or [] if isinstance(block, dict) and block.get("type") == "toolCall"]
+            inp = usage.get("input", 0) or 0
+            cr = usage.get("cacheRead", 0) or 0
+            cw = usage.get("cacheWrite", 0) or 0
+            same_model = previous is not None and previous["key"] == f"{provider}/{model}"
             turn = {
                 "at": at,
-                "prompt": usage.get("input", 0) + usage.get("cacheRead", 0) + usage.get("cacheWrite", 0),
-                "read": usage.get("cacheRead", 0),
-                "write": usage.get("cacheWrite", 0),
+                "provider": provider,
+                "model": model,
+                "key": f"{provider}/{model}",
+                "prompt": inp + cr + cw,
+                "input": inp,
+                "read": cr,
+                "write": cw,
                 "write1h": usage.get("cacheWrite1h", 0) or 0,
-                "gap": None if previous is None else at - previous["at"],
-                "waited_on": None if previous is None else ("+".join(sorted(set(previous["tools"]))) if previous["stop"] == "toolUse" else woken_by or "you"),
+                "gap": None if not same_model else at - previous["at"],
+                "prev_read": 0 if not same_model else previous["read"],
+                "waited_on": None if not same_model else ("+".join(sorted(set(previous["tools"]))) if previous["stop"] == "toolUse" else woken_by or "you"),
                 "stop": message.get("stopReason"),
                 "tools": tools,
             }
@@ -74,17 +89,10 @@ def read_session(path, since):
     return turns, warms, compactions
 
 
-def band(gap):
-    if gap < FIVE_MINUTES:
-        return "under 5 min"
-    if gap < ONE_HOUR:
-        return "5 min - 1 h"
-    return "over 1 h"
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--since", help="ISO date, default 7 days ago")
+    parser.add_argument("--provider", default="all", help="Filter provider (all, antigravity, deepseek, anthropic, fireworks)")
     parser.add_argument("--sessions", nargs="+", default=[os.path.expanduser("~/.pi/agent/sessions"), os.path.expanduser("~/.pi/agent/sessions-sub")])
     parser.add_argument("--prefix-log", default=os.path.expanduser("~/.pi/agent/cache/prefix-breaks.jsonl"))
     args = parser.parse_args()
@@ -97,43 +105,31 @@ def main():
     for path in (p for root in args.sessions for p in glob.glob(os.path.join(root, "**", "*.jsonl"), recursive=True)):
         if os.path.getmtime(path) < since:
             continue
-        t, w, c = read_session(path, since)
+        t, w, c = read_session(path, since, args.provider)
         sessions += bool(t)
         turns += t
         warms += w
         compactions += c
 
     if not turns:
-        print("no Claude turns in that window")
+        print(f"no {args.provider} turns in that window")
         return
 
-    read = sum(t["read"] for t in turns)
-    write = sum(t["write"] for t in turns)
-    write1h = sum(t["write1h"] for t in turns)
-    print(f"{sessions} sessions, {len(turns)} Claude turns since {datetime.datetime.fromtimestamp(since):%Y-%m-%d %H:%M}")
-    print(f"cache read  {read:>15,}")
-    print(f"cache write {write:>15,}   1h share {write1h / write:.0%}" if write else "cache write 0")
-    print(f"hit ratio   {read / (read + write):.3f}" if read + write else "hit ratio   n/a")
+    print(f"{sessions} sessions, {len(turns)} turns ({args.provider}) since {datetime.datetime.fromtimestamp(since):%Y-%m-%d %H:%M}")
+    by_model = collections.defaultdict(list)
+    for t in turns:
+        by_model[t["key"]].append(t)
 
-    # a turn that re-wrote most of its prompt after a gap the cache could have expired in
-    rebuilds = [t for t in turns if t["gap"] is not None and t["gap"] >= FIVE_MINUTES and t["prompt"] and t["write"] > 0.5 * t["prompt"]]
-    print(f"\nrebuilds after a gap of 5 min or more: {len(rebuilds)} turns, {sum(t['write'] for t in rebuilds):,} tokens written")
-    by_band = collections.defaultdict(lambda: [0, 0])
-    by_wait = collections.defaultdict(lambda: [0, 0])
-    for t in rebuilds:
-        by_band[band(t["gap"])][0] += 1
-        by_band[band(t["gap"])][1] += t["write"]
-        by_wait[t["waited_on"]][0] += 1
-        by_wait[t["waited_on"]][1] += t["write"]
-    for name in ("5 min - 1 h", "over 1 h"):
-        n, w = by_band[name]
-        print(f"  gap {name:<12} {n:>5} turns {w:>14,} tokens")
-    print("  what the gap waited on:")
-    for name, (n, w) in sorted(by_wait.items(), key=lambda item: -item[1][1])[:8]:
-        print(f"    {name[:34]:<34} {n:>5} turns {w:>14,} tokens")
+    print(f"\n{'model':<44} {'turns':>6} {'hit%':>6} {'cacheRead':>12} {'uncachedIn':>12} {'idleDrop':>9} {'fastDrop':>9}")
+    for key, mturns in sorted(by_model.items(), key=lambda kv: -len(kv[1])):
+        read = sum(t["read"] for t in mturns)
+        uncached = sum(t["input"] + t["write"] for t in mturns)
+        total = read + uncached
+        hit = f"{(read * 100 / total):.1f}%" if total else "n/a"
+        idle_drops = sum(1 for t in mturns if t["prev_read"] > 30000 and t["read"] < 0.5 * t["prev_read"] and (t["input"] + t["write"]) > 10000 and (t["gap"] or 0) > 60)
+        fast_drops = sum(1 for t in mturns if t["prev_read"] > 30000 and t["read"] < 0.5 * t["prev_read"] and (t["input"] + t["write"]) > 10000 and (t["gap"] or 0) <= 60)
+        print(f"{key[:44]:<44} {len(mturns):>6} {hit:>6} {read:>12,} {uncached:>12,} {idle_drops:>9} {fast_drops:>9}")
 
-    breaks = [t for t in turns if t["gap"] is not None and t["gap"] < FIVE_MINUTES and t["prompt"] > 20000 and t["write"] > 0.5 * t["prompt"]]
-    print(f"\nrebuilds with a gap under 5 min (the prefix changed, not the TTL): {len(breaks)} turns, {sum(t['write'] for t in breaks):,} tokens")
     changed = collections.Counter()
     try:
         with open(args.prefix_log, encoding="utf-8") as fh:
@@ -143,18 +139,21 @@ def main():
                 except ValueError:
                     continue
                 at = parse_time(record.get("at"))
-                if at is not None and at >= since:
-                    changed[record.get("part") if record.get("part") != "message" else f"a {record.get('role') or 'message'} message"] += 1
+                if at is None or at < since:
+                    continue
+                if args.provider != "all" and record.get("provider") not in (None, args.provider):
+                    continue
+                prov = record.get("provider") or "anthropic"
+                part = record.get("part") if record.get("part") != "message" else f"a {record.get('role') or 'message'} message"
+                changed[f"{prov}:{part}"] += 1
     except OSError:
         pass
     if changed:
-        print("  what changed first (prefix-breaks.jsonl): " + ", ".join(f"{name} {n}" for name, n in changed.most_common()))
+        print("\nprefix-breaks.jsonl: " + ", ".join(f"{name} {n}" for name, n in changed.most_common()))
 
-    print(f"\nkeep-alive reads: {len(warms)}, {sum(u.get('cacheRead', 0) for u in warms):,} tokens read, {sum(u.get('cacheWrite', 0) for u in warms):,} written")
+    if warms:
+        print(f"\nkeep-alive reads: {len(warms)}, {sum(u.get('cacheRead', 0) for u in warms):,} tokens read, {sum(u.get('cacheWrite', 0) for u in warms):,} written")
     print(f"compactions: {len(compactions)}" + (f", tokens before: {', '.join(f'{c:,}' for c in sorted(c['tokens'] for c in compactions))}" if compactions else ""))
-    cached = [c["capture"] for c in compactions if isinstance(c["capture"], dict)]
-    if cached:
-        print(f"  from the prompt cache: {len(cached)}, {sum(c.get('cacheRead', 0) for c in cached):,} tokens read, {sum(c.get('cacheWrite', 0) for c in cached):,} written")
 
 
 if __name__ == "__main__":

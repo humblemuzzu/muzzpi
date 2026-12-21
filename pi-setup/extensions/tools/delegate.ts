@@ -21,6 +21,7 @@
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 import { requireParam, resolveParam } from "./lib/params";
+import { softPrepareArguments, THINKING_SPEC } from "./lib/tool-args";
 import { resolveAliases } from "./lib/pi-spawn";
 import { emptyAgentModels, modelParams, type AgentModels } from "./lib/agent-models";
 import { AgentRuns } from "./lib/agent-runs";
@@ -100,6 +101,14 @@ export function createDelegateTool(config: DelegateConfig = {}): ToolDefinition 
 			),
 			...runs.params("delegate"),
 			...modelParams(models, "delegate"),
+		}),
+
+		prepareArguments: softPrepareArguments({
+			prompt: { aliases: ["task", "instructions", "query", "question"] },
+			description: {},
+			continueId: { aliases: ["continue_id"] },
+			model: {},
+			thinking: THINKING_SPEC,
 		}),
 
 		async execute(_toolCallId, params: any, _signal, _onUpdate, ctx) {

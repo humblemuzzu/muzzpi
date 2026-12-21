@@ -24,7 +24,8 @@ import { createBashTool, renderJobResult } from "./bash";
 import { createCommitTool } from "./commit";
 import { BashJobs, JOB_RESULT_TYPE } from "./lib/bash-jobs";
 import { createRedoEditTool, createUndoEditTool } from "./undo-edit";
-import { createSkillTool } from "./skill";
+import { createSkillTool, resetLoadedSkills } from "./skill";
+import { discoverSubdirRules, resetSubdirRules } from "./lib/subdir-rules";
 import { isLocalProvider } from "./lib/local-providers";
 import { createScreenshotTool } from "./screenshot";
 import { createMplRenderTool } from "./mpl";
@@ -259,7 +260,21 @@ export default function (pi: ExtensionAPI) {
 		} catch {}
 	});
 
-	pi.on("session_shutdown", async (event) => {
+	pi.on("session_compact", (_event, ctx) => {
+		const sid = ctx.sessionManager.getSessionId();
+		resetLoadedSkills(sid);
+		resetSubdirRules(sid);
+	});
+	pi.on("session_tree", (_event, ctx) => {
+		const sid = ctx.sessionManager.getSessionId();
+		resetLoadedSkills(sid);
+		resetSubdirRules(sid);
+	});
+
+	pi.on("session_shutdown", async (event, ctx) => {
+		const sid = ctx?.sessionManager?.getSessionId?.();
+		resetLoadedSkills(sid);
+		resetSubdirRules(sid);
 		clearTimeout(pruneTimer);
 		pruneTimer = undefined;
 		stopDetachKey?.();
@@ -305,9 +320,37 @@ export default function (pi: ExtensionAPI) {
 	// ── psst secret management hooks ──────────────────────────
 
 	// scrub ALL sensitive values from tool output — vault secrets, auth.json tokens, env var keys
-	pi.on("tool_result", async (event) =>
-		hasScrubbableContent(event) ? scrubToolResult(event, await makeScrubber()) : undefined,
-	);
+	// and inject on-demand subdirectory rules (strictly below cwd; root AGENTS.md stays untouched)
+	pi.on("tool_result", async (event, ctx) => {
+		let content = event.content;
+		let structuredContent = event.structuredContent;
+		let modified = false;
+
+		if (hasScrubbableContent(event)) {
+			const scrubbed = scrubToolResult(event, await makeScrubber());
+			if (scrubbed) {
+				if (scrubbed.content !== undefined) content = scrubbed.content;
+				if ("structuredContent" in scrubbed) structuredContent = scrubbed.structuredContent;
+				modified = true;
+			}
+		}
+
+		if (!event.isError && !event.parentToolCallId && ctx?.cwd && ctx?.sessionManager) {
+			const rulesBlock = discoverSubdirRules(
+				ctx.sessionManager.getSessionId(),
+				ctx.cwd,
+				event.toolName,
+				event.input,
+			);
+			if (rulesBlock) {
+				content = [...content, { type: "text" as const, text: `\n\n${rulesBlock}` }];
+				modified = true;
+			}
+		}
+
+		if (!modified) return undefined;
+		return structuredContent !== undefined ? { content, structuredContent } : { content };
+	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
 		if (isLocalProvider(ctx.model?.provider)) return;

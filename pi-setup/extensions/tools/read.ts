@@ -24,6 +24,7 @@ import {
 	TOOL_SHELL,
 	type CompactRowState,
 } from "./lib/tool-view";
+import { softPrepareArguments } from "./lib/tool-args";
 import { expandPath, resolveToAbsolute } from "./lib/fs";
 import { getText, getContainer } from "./lib/tui";
 import { Type } from "@sinclair/typebox";
@@ -51,6 +52,7 @@ export const NORMAL_LIMITS: ReadLimits = {
 const SECRET_PATTERNS = [/^\.env$/, /^\.env\..+$/];
 const SECRET_FILENAMES = new Set(["auth.json"]);
 const SECRET_EXCEPTIONS = new Set([".env.example", ".env.sample", ".env.template"]);
+const SECRET_TEMPLATE_PATTERN = /^\.env\..+\.(?:example|sample|template)$/i;
 
 /** Which files `read` treats as images. What they contain is decided from their bytes. */
 const IMAGE_EXTENSIONS = new Set([
@@ -80,7 +82,7 @@ export function resolveWithVariants(filePath: string, cwd: string): string {
 
 export function isSecretFile(filePath: string): boolean {
 	const basename = path.basename(filePath);
-	if (SECRET_EXCEPTIONS.has(basename)) return false;
+	if (SECRET_EXCEPTIONS.has(basename) || SECRET_TEMPLATE_PATTERN.test(basename)) return false;
 	if (SECRET_FILENAMES.has(basename)) return true;
 	// block auth.json anywhere under ~/.pi/
 	const normalized = path.resolve(filePath);
@@ -360,6 +362,12 @@ export function createReadTool(limits: ReadLimits): ToolDefinition {
 		// codemode scripts get the file's text, without line numbers (pi's read contract).
 		// a result with no structuredContent (an image, a directory) falls back to its text.
 		outputSchema: Type.String(),
+		prepareArguments: softPrepareArguments({
+			path: { aliases: ["file_path", "filePath", "file", "target"] },
+			read_range: { aliases: ["readRange", "range", "lines"], numberList: true },
+			offset: { aliases: ["start_line", "startLine"], number: true },
+			limit: { aliases: ["max_lines", "maxLines"], number: true },
+		}),
 
 		parameters: Type.Object({
 			path: Type.String({
@@ -491,6 +499,12 @@ export function createReadTool(limits: ReadLimits): ToolDefinition {
 				// pi gives a call a codemode script makes the id `<script call id>/<n>`
 				const read = await readFileContent(resolved, limits, readRange, toolCallId.includes("/"), signal);
 				if ("error" in read) {
+					if (/^read_range starts at line \d+, but the file has only \d+ lines?\.$/.test(read.error)) {
+						return {
+							content: [{ type: "text" as const, text: `(EOF: ${read.error} ${resolved})` }],
+							details: { filePath: resolved, notice: "EOF" },
+						} as any;
+					}
 					return {
 						content: [{ type: "text" as const, text: `${read.error} (${resolved})` }],
 						isError: true,

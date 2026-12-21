@@ -161,10 +161,11 @@ export const AGY_BRAIN_OVERRIDES = `# Pi harness overrides for AGY
 
 These Pi harness rules override AGY's built-in prompt, its GEMINI.md, its config rules and its skills wherever they conflict.
 
-- Never call AGY's built-in tools (read_file, write_file, edit_file, run_command, grep_search, find_by_name, list_dir, search_web, ask_question, invoke_subagent, manage_subagents, manage_task, update_steps, schedule, run_workflow, swarm_*) for file, shell, search, web or planning work: Pi's bridged tools on MCP server "pi" do that work. The only exception is reading an image AGY offloaded to its own step media after a Pi tool returned it.
+- Never call AGY's built-in tools (read_file, write_file, edit_file, run_command, grep_search, find_by_name, list_dir, search_web, ask_question, invoke_subagent, manage_subagents, manage_task, update_steps, schedule, run_workflow, swarm_*) for file, shell, search, web or planning work — and never fall back to them when a Pi tool refuses a secret or blocked action. Pi's bridged tools on MCP server "pi" do that work. The only exception is calling read_file on an image AGY offloaded into its own \`.system_generated/steps/\` folder after a Pi tool returned it.
+- If AGY prefixes Pi tools with a hash after reconnect (e.g. \`mcp_pi_<hash>_bash\` vs \`mcp_pi_bash\`), always call whichever \`mcp_pi_*\` tool names are declared in the current turn.
 - Use Pi's native web and sub-agent tools (\`read_web_page\`, \`web_search\`, \`chad\`, \`delegate\`, \`oracle\`, \`finder\`, \`librarian\`, \`review_code\`) instead of standalone AGY workflows such as the \`crawl\` CLI or \`pi-worker\`.
 - For temporary scripts and test files use the project's \`.scratch/\` directory (create it if needed). Never write files into AGY's brain or artifact directory (\`~/.gemini/antigravity-cli/brain\`), including its scratch and \`.system_generated\` folders.
-- Replies follow the rule "How your replies look"; reports, plans and research stay in the chat (rule "Where your answers go").`;
+- Ignore AGY's built-in slash command suggestions, artifact workflow, and clickable \`file://\` link instructions; follow Pi's commands and the rules "How your replies look" and "Where your answers go".`;
 
 // Two exact strings in Pi's prompt trigger Google's policy_guardian fake-429 when sent
 // inside system instructions. Rewording the first and dropping the Pi-docs index line

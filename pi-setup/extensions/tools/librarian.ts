@@ -28,6 +28,7 @@ import { AgentRuns } from "./lib/agent-runs";
 import { AGENT_BACKGROUND_NOTE } from "./lib/agent-channel";
 import { AGENT_SHELL, renderAgentCall, renderAgentRunResult } from "./lib/agent-inline";
 import { requireParam, stringList } from "./lib/params";
+import { softPrepareArguments, THINKING_SPEC } from "./lib/tool-args";
 
 /** canonical name first; the rest are what models actually guess (see lib/params.ts). */
 const LIBRARIAN_PARAM_NAMES = ["query", "task", "prompt", "question", "description"] as const;
@@ -112,6 +113,15 @@ export function createLibrarianTool(config: LibrarianConfig = {}): ToolDefinitio
 			),
 			...runs.params("librarian"),
 			...modelParams(models, "librarian"),
+		}),
+
+		prepareArguments: softPrepareArguments({
+			query: { aliases: ["task", "prompt", "question", "description"] },
+			repository: { aliases: ["repo", "repos", "repositories"], list: true },
+			context: {},
+			continueId: { aliases: ["continue_id"] },
+			model: {},
+			thinking: THINKING_SPEC,
 		}),
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {

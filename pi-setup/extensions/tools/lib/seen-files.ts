@@ -5,21 +5,35 @@
  * they load in the same extension; a separate extension would see an empty map.
  */
 
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 interface Seen {
 	mtimeMs: number;
 	at: number;
+	size?: number;
+	hash?: string;
 }
 
 const MAX_ENTRIES = 5000;
+const MAX_HASH_BYTES = 2 * 1024 * 1024;
 const seen = new Map<string, Seen>();
 const key = (session: string, file: string) => `${session}\0${path.resolve(file)}`;
 
+function hashFile(file: string, size: number): string | undefined {
+	if (size > MAX_HASH_BYTES) return undefined;
+	try {
+		return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+	} catch {
+		return undefined;
+	}
+}
+
 export function markSeen(session: string, file: string): void {
 	try {
-		const entry = { mtimeMs: fs.statSync(file).mtimeMs, at: Date.now() };
+		const st = fs.statSync(file);
+		const entry: Seen = { mtimeMs: st.mtimeMs, at: Date.now(), size: st.size, hash: hashFile(file, st.size) };
 		const id = key(session, file);
 		seen.delete(id);
 		seen.set(id, entry);
@@ -39,8 +53,16 @@ export function changedSinceSeen(session: string, file: string): { seenAt: numbe
 	const entry = seen.get(key(session, file));
 	if (!entry) return undefined;
 	try {
-		const mtimeMs = fs.statSync(file).mtimeMs;
-		return mtimeMs !== entry.mtimeMs ? { seenAt: entry.at, modifiedAt: mtimeMs } : undefined;
+		const st = fs.statSync(file);
+		if (st.mtimeMs === entry.mtimeMs) return undefined;
+		if (entry.hash !== undefined && st.size === entry.size) {
+			const currentHash = hashFile(file, st.size);
+			if (currentHash === entry.hash) {
+				entry.mtimeMs = st.mtimeMs;
+				return undefined;
+			}
+		}
+		return { seenAt: entry.at, modifiedAt: st.mtimeMs };
 	} catch {
 		return undefined;
 	}

@@ -20,6 +20,7 @@ import { AGENT_BACKGROUND_NOTE } from "./lib/agent-channel";
 import { AGENT_SHELL, fileCount, renderAgentCall, renderAgentRunResult } from "./lib/agent-inline";
 import { getFinalOutput } from "./lib/sub-agent-render";
 import { requireParam } from "./lib/params";
+import { softPrepareArguments, THINKING_SPEC } from "./lib/tool-args";
 
 /** canonical name first; the rest are what models actually guess (see lib/params.ts). */
 const CODE_REVIEW_PARAM_NAMES = ["diff_description", "task", "query", "prompt", "description"] as const;
@@ -299,6 +300,16 @@ export function createCodeReviewTool(config: CodeReviewConfig = {}): ToolDefinit
 			),
 			...runs.params("review_code"),
 			...modelParams(models, "review_code"),
+		}),
+
+		prepareArguments: softPrepareArguments({
+			diff_description: { aliases: ["description", "diff", "scope", "target", "task", "prompt", "summary"] },
+			files: { list: true },
+			instructions: {},
+			level: { values: { quick: ["fast"], standard: ["default", "normal"], deep: ["thorough"] } },
+			continueId: { aliases: ["continue_id"] },
+			model: {},
+			thinking: THINKING_SPEC,
 		}),
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {

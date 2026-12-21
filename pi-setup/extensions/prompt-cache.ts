@@ -38,6 +38,8 @@ export default function promptCache(pi: ExtensionAPI) {
 	let current: ExtensionContext | undefined;
 	const child = Boolean(process.env[SUB_AGENT_TOOLS_ENV]?.trim());
 	let lastPrefix: PrefixDigest | undefined;
+	let lastPrefixKey: string | undefined;
+	let lastUsage: { key: string; cacheRead: number; at: number } | undefined;
 
 	const keepAlive = new KeepAlive({
 		now: Date.now,
@@ -64,6 +66,8 @@ export default function promptCache(pi: ExtensionAPI) {
 	const forget = () => {
 		contextMessages = undefined;
 		lastPrefix = undefined;
+		lastPrefixKey = undefined;
+		lastUsage = undefined;
 		keepAlive.forget();
 	};
 	pi.on("session_start", (_event, ctx) => {
@@ -89,37 +93,71 @@ export default function promptCache(pi: ExtensionAPI) {
 
 	pi.on("before_provider_request", (event, ctx) => {
 		const payload = event.payload;
-		if (!contextMessages || !isPlanRequest(ctx) || !isPlainObject(payload) || payload.model !== ctx.model?.id) return undefined;
-		current = ctx;
-		keepAlive.request({
-			payload,
-			messages: contextMessages,
-			sessionId: ctx.sessionManager.getSessionId(),
-			modelId: ctx.model!.id,
-			at: Date.now(),
-		});
-		if (!child) {
+		const model = ctx.model;
+		if (!isPlainObject(payload) || !model) return undefined;
+		const provider = model.provider;
+		const isPlan = Boolean(contextMessages && isPlanRequest(ctx) && payload.model === model.id);
+		if (isPlan) {
+			current = ctx;
+			keepAlive.request({
+				payload,
+				messages: contextMessages!,
+				sessionId: ctx.sessionManager.getSessionId(),
+				modelId: model.id,
+				at: Date.now(),
+			});
+		}
+		if (!child && Array.isArray(payload.messages) && (isPlan || payload.model === model.id)) {
+			const key = `${provider}/${model.id}`;
 			const digest = prefixDigest(payload);
-			const broke = lastPrefix && prefixBreak(lastPrefix, digest, Array.isArray(payload.messages) ? payload.messages : []);
+			const broke = lastPrefix && lastPrefixKey === key && prefixBreak(lastPrefix, digest, payload.messages);
 			if (broke) {
 				logPrefixBreak({
 					at: new Date().toISOString(),
 					session: ctx.sessionManager.getSessionId(),
-					model: ctx.model!.id,
+					provider,
+					model: model.id,
 					...broke,
-					before: lastPrefix!.messages.length,
+					before: lastPrefix.messages.length,
 					after: digest.messages.length,
 				});
 			}
 			lastPrefix = digest;
+			lastPrefixKey = key;
 		}
 		contextMessages = undefined;
 		return undefined;
 	});
 
 	pi.on("message_end", (event, ctx) => {
-		const message = event.message as { role?: string; usage?: { input: number; cacheRead: number; cacheWrite: number; cacheWrite1h?: number } };
-		if (message.role === "assistant" && message.usage && ctx.model?.provider === "anthropic") keepAlive.answered(message.usage);
+		const message = event.message as { role?: string; provider?: string; model?: string; usage?: { input: number; cacheRead: number; cacheWrite: number; cacheWrite1h?: number } };
+		if (message.role !== "assistant" || !message.usage) return undefined;
+		const provider = message.provider ?? ctx.model?.provider;
+		const modelId = message.model ?? ctx.model?.id ?? "unknown";
+		if (provider === "anthropic") keepAlive.answered(message.usage);
+		if (!child && (provider === "antigravity" || provider === "deepseek" || provider === "fireworks")) {
+			const now = Date.now();
+			const key = `${provider}/${modelId}`;
+			const cr = message.usage.cacheRead ?? 0;
+			const inp = message.usage.input ?? 0;
+			if (lastUsage && lastUsage.key === key && lastUsage.cacheRead > 30_000 && cr < lastUsage.cacheRead * 0.5 && inp > 10_000) {
+				const gapSec = Math.round((now - lastUsage.at) / 1000);
+				logPrefixBreak({
+					at: new Date(now).toISOString(),
+					session: ctx.sessionManager.getSessionId(),
+					provider,
+					model: modelId,
+					part: gapSec > 60 ? "idle_ttl" : "unexpected_drop",
+					gapSec,
+					prevCacheRead: lastUsage.cacheRead,
+					cacheRead: cr,
+					input: inp,
+				});
+				lastUsage = { key, cacheRead: cr, at: now };
+			} else if (cr > 0) {
+				lastUsage = { key, cacheRead: cr, at: now };
+			}
+		}
 		return undefined;
 	});
 

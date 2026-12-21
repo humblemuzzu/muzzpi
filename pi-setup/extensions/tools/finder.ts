@@ -21,6 +21,7 @@ import { AgentRuns } from "./lib/agent-runs";
 import { AGENT_BACKGROUND_NOTE } from "./lib/agent-channel";
 import { AGENT_SHELL, renderAgentCall, renderAgentRunResult } from "./lib/agent-inline";
 import { requireParam } from "./lib/params";
+import { softPrepareArguments, THINKING_SPEC } from "./lib/tool-args";
 
 /** canonical name first; the rest are what models actually guess (see lib/params.ts). */
 const FINDER_PARAM_NAMES = ["query", "task", "prompt", "question", "description", "search"] as const;
@@ -85,6 +86,13 @@ export function createFinderTool(config: FinderConfig = {}): ToolDefinition {
 			}),
 			...runs.params("finder"),
 			...modelParams(models, "finder"),
+		}),
+
+		prepareArguments: softPrepareArguments({
+			query: { aliases: ["task", "prompt", "question", "description", "search"] },
+			continueId: { aliases: ["continue_id"] },
+			model: {},
+			thinking: THINKING_SPEC,
 		}),
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {

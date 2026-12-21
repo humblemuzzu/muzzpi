@@ -22,6 +22,7 @@ import { AgentRuns } from "./lib/agent-runs";
 import { AGENT_BACKGROUND_NOTE } from "./lib/agent-channel";
 import { AGENT_SHELL, fileCount, renderAgentCall, renderAgentRunResult } from "./lib/agent-inline";
 import { requireParam } from "./lib/params";
+import { softPrepareArguments, THINKING_SPEC } from "./lib/tool-args";
 
 /** canonical name first; the rest are what models actually guess (see lib/params.ts). */
 const ORACLE_PARAM_NAMES = ["task", "query", "prompt", "question", "description"] as const;
@@ -109,6 +110,15 @@ export function createOracleTool(config: OracleConfig = {}): ToolDefinition {
 			),
 			...runs.params("oracle"),
 			...modelParams(models, "oracle"),
+		}),
+
+		prepareArguments: softPrepareArguments({
+			task: { aliases: ["query", "prompt", "question", "description"] },
+			context: {},
+			files: { list: true },
+			continueId: { aliases: ["continue_id"] },
+			model: {},
+			thinking: THINKING_SPEC,
 		}),
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {

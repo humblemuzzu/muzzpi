@@ -72,10 +72,10 @@ describe("find", () => {
 		expect(r.text).toBe(`${join(REPO, "src", "notes.md")} is a file; find lists directories (use read or grep on a file)`);
 	});
 
-	test("no pattern is an error, not a crash", async () => {
+	test("no pattern defaults to **/* instead of failing", async () => {
 		const r = await find({ path: "src" });
-		expect(r.isError).toBe(true);
-		expect(r.text).toContain("filePattern is required");
+		expect(r.isError).toBe(false);
+		expect(r.text).toContain("code.ts");
 	});
 });
 

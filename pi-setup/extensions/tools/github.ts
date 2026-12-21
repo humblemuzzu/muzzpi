@@ -29,6 +29,12 @@ import { boxRendererWindowed, osc8Link, COLLAPSED_EXCERPTS, textSection, type Bo
 import { countLines, renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
 import { getText, getContainer } from "./lib/tui";
 import { resolveParam } from "./lib/params";
+import { SUB_AGENT_TOOLS_ENV } from "./lib/sub-agent-prompt";
+import { softPrepareArguments } from "./lib/tool-args";
+
+const githubExposure = (): "direct" | "codemode" => (process.env[SUB_AGENT_TOOLS_ENV]?.trim() ? "direct" : "codemode");
+
+const REPO_SPEC = { aliases: ["repo", "repo_url", "url", "slug"] };
 
 /*
  * SHARED `repository` PARAMETER.
@@ -145,8 +151,15 @@ export function createReadGithubTool(): ToolDefinition {
 	return {
 		name: "read_github",
 		label: "Read GitHub",
+		exposure: githubExposure(),
 		description:
 			"Read a file from a remote GitHub repository, with line numbers. For the working copy use `read`.",
+
+		prepareArguments: softPrepareArguments({
+			path: { aliases: ["file_path", "filePath", "file"] },
+			repository: REPO_SPEC,
+			read_range: { aliases: ["readRange", "range"], numberList: true },
+		}),
 
 		parameters: Type.Object({
 			path: Type.String({ description: "File path in the repository" }),
@@ -229,9 +242,18 @@ export function createSearchGithubTool(): ToolDefinition {
 	return {
 		name: "search_github",
 		label: "Search GitHub",
+		exposure: githubExposure(),
 		description:
 			"Search code in a remote GitHub repository's default branch (large files are not indexed). " +
 			"For the working copy use `grep`.",
+
+		prepareArguments: softPrepareArguments({
+			pattern: { aliases: ["query", "search", "q"] },
+			repository: REPO_SPEC,
+			path: { aliases: ["dir", "directory"] },
+			limit: { number: true },
+			offset: { number: true },
+		}),
 
 		parameters: Type.Object({
 			pattern: Type.String({
@@ -320,8 +342,16 @@ export function createListDirectoryGithubTool(): ToolDefinition {
 	return {
 		name: "list_directory_github",
 		label: "List Directory GitHub",
+		exposure: githubExposure(),
 		description:
 			"List a directory in a remote GitHub repository; directories end in /. For the working copy use `ls`.",
+
+		prepareArguments: softPrepareArguments({
+			path: { aliases: ["dir", "directory"] },
+			repository: REPO_SPEC,
+			limit: { number: true },
+			offset: { number: true },
+		}),
 
 		parameters: Type.Object({
 			path: Type.Optional(Type.String({ description: "Directory (default: repository root)" })),
@@ -376,9 +406,18 @@ export function createListRepositoriesTool(): ToolDefinition {
 	return {
 		name: "list_repositories",
 		label: "List Repositories",
+		exposure: githubExposure(),
 		description:
 			"Search GitHub repositories, most stars first, with stars, forks and description; includes private " +
 			"repositories your gh login can see. With neither `pattern` nor `organization` it lists the most-starred repositories.",
+
+		prepareArguments: softPrepareArguments({
+			pattern: { aliases: ["query", "search", "q"] },
+			organization: { aliases: ["org", "owner", "user"] },
+			language: { aliases: ["lang"] },
+			limit: { number: true },
+			offset: { number: true },
+		}),
 
 		parameters: Type.Object({
 			pattern: Type.Optional(Type.String({ description: "Search terms, matched in name, description and topics; add in:name for names only" })),
@@ -447,8 +486,17 @@ export function createGlobGithubTool(): ToolDefinition {
 	return {
 		name: "glob_github",
 		label: "Glob GitHub",
+		exposure: githubExposure(),
 		description:
 			"Find files by glob on a remote GitHub repository's default branch. For the working copy use `find`.",
+
+		prepareArguments: softPrepareArguments({
+			filePattern: { aliases: ["glob", "name"] },
+			pattern: {},
+			repository: REPO_SPEC,
+			limit: { number: true },
+			offset: { number: true },
+		}),
 
 		// `filePattern` is the canonical name, but models overwhelmingly guess
 		// `pattern` (matching grep/glob conventions) and then fail schema validation.
@@ -533,10 +581,22 @@ export function createCommitSearchTool(): ToolDefinition {
 	return {
 		name: "commit_search",
 		label: "Commit Search",
+		exposure: githubExposure(),
 		description:
 			"List or search commits in a remote GitHub repository. With `query`, searches commit messages across the " +
 			"default branch's history and cannot take `path`. Without it, lists commits newest first, filtered by " +
 			"author, dates and path.",
+
+		prepareArguments: softPrepareArguments({
+			repository: REPO_SPEC,
+			query: { aliases: ["pattern", "search", "q"] },
+			author: {},
+			since: {},
+			until: {},
+			path: { aliases: ["file_path", "file"] },
+			limit: { number: true },
+			offset: { number: true },
+		}),
 
 		parameters: Type.Object({
 			repository: REPOSITORY_PARAM,
@@ -636,8 +696,16 @@ export function createDiffTool(): ToolDefinition {
 	return {
 		name: "diff",
 		label: "Diff",
+		exposure: githubExposure(),
 		description:
 			"Compare two refs in a remote GitHub repository: ahead/behind counts and changed files, optionally with patches.",
+
+		prepareArguments: softPrepareArguments({
+			base: { aliases: ["from"] },
+			head: { aliases: ["to"] },
+			repository: REPO_SPEC,
+			includePatches: { aliases: ["include_patches", "patches"], boolean: true },
+		}),
 
 		parameters: Type.Object({
 			base: Type.String({ description: 'Ref to compare from: branch, tag or SHA (e.g. "v1.0.0")' }),

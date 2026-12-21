@@ -160,6 +160,10 @@ function toolResultToMcp(msg: ToolResultMessage): McpToolResult {
 	return { content, isError: msg.isError };
 }
 
+const PI_BRIDGE_SERVER_RE = new RegExp(`^${MCP_BRIDGE_NAME}(?:_[0-9a-f]{8})?$`, "i");
+const PI_BRIDGE_SCHEMA_PATH_RE = new RegExp(`[/\\\\]mcp[/\\\\]${MCP_BRIDGE_NAME}(?:_[0-9a-f]{8})?[/\\\\]`, "i");
+const AGY_STEP_MEDIA_PATH_RE = /[/\\]\.gemini[/\\]antigravity-cli[/\\]brain[/\\][^/\\]+[/\\]\.system_generated[/\\]steps[/\\]\d+[/\\]media_/i;
+
 export function isInternalPiMcpCall(
 	toolCall: {
 		name?: string;
@@ -188,7 +192,7 @@ export function isInternalPiMcpCall(
 				: typeof input?.serverName === "string"
 					? input.serverName
 					: undefined;
-		if (srv === MCP_BRIDGE_NAME) return true;
+		if (srv && PI_BRIDGE_SERVER_RE.test(srv)) return true;
 	}
 
 	if (name === "read_file") {
@@ -198,7 +202,7 @@ export function isInternalPiMcpCall(
 				: typeof input?.path === "string"
 					? input.path
 					: toolCall.locations?.[0]?.path;
-		if (filePath && /[/\\]mcp[/\\]pi[/\\]/i.test(filePath)) return true;
+		if (filePath && (PI_BRIDGE_SCHEMA_PATH_RE.test(filePath) || AGY_STEP_MEDIA_PATH_RE.test(filePath))) return true;
 	}
 	return false;
 }
@@ -931,7 +935,7 @@ export class AgyAcpManager {
 					} else if (client.supportsResume) {
 						let createdRoute: McpBridgeRoute | undefined;
 						try {
-							const route = prev.route ?? (piTools.length > 0 ? this.bridge.createRoute(piTools) : undefined);
+							const route = prev.route ?? (piTools.length > 0 ? this.bridge.createRoute(piTools, options?.sessionId) : undefined);
 							if (!prev.route && route) createdRoute = route;
 							const mcpServers =
 								route && client.supportsHttpMcp
@@ -977,7 +981,7 @@ export class AgyAcpManager {
 			}
 
 			if (!binding) {
-				const route = !isEphemeral && piTools.length > 0 ? this.bridge.createRoute(piTools) : undefined;
+				const route = !isEphemeral && piTools.length > 0 ? this.bridge.createRoute(piTools, options?.sessionId) : undefined;
 				const mcpServers =
 					route && client.supportsHttpMcp
 						? [route.toAcpMcpServer()].filter((s): s is NonNullable<typeof s> => s !== undefined)

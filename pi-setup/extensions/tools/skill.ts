@@ -10,10 +10,29 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { stripFrontmatter, type Skill, type ToolDefinition } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
-import { Text } from "@mariozechner/pi-tui";
 import { boxRendererWindowed, textSection, COLLAPSED_EXCERPTS } from "./lib/box-format";
 import { formatBytesCompact, renderCompactCall, renderCompactResult, TOOL_SHELL, type CompactRowState } from "./lib/tool-view";
-import { getText, getContainer } from "./lib/tui";
+import { softPrepareArguments } from "./lib/tool-args";
+import { extractMarkdownOutline } from "./lib/subdir-rules";
+
+export const DEFAULT_SKILL_INLINE_MAX_CHARS = 10_000;
+export const MAX_SKILL_FILES = 10;
+
+const loadedSkillsBySession = new Map<string, Set<string>>();
+
+export function getLoadedSkills(sessionId: string): string[] {
+	return [...(loadedSkillsBySession.get(sessionId) ?? [])];
+}
+
+export function resetLoadedSkills(sessionId?: string): void {
+	if (sessionId) loadedSkillsBySession.delete(sessionId);
+	else loadedSkillsBySession.clear();
+}
+
+function inlineMaxChars(): number {
+	const raw = Number(process.env.PI_SKILL_INLINE_MAX_CHARS);
+	return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_SKILL_INLINE_MAX_CHARS;
+}
 
 /** every file in the skill directory except SKILL.md, for the <skill_files> block. */
 function collectSkillFiles(baseDir: string): string[] {
@@ -38,6 +57,7 @@ function collectSkillFiles(baseDir: string): string[] {
 	}
 
 	walk(baseDir);
+	files.sort();
 	return files;
 }
 
@@ -52,14 +72,18 @@ export function createSkillTool(getSkills: () => readonly Skill[]): ToolDefiniti
 		description:
 			"Load a specialized skill that provides domain-specific instructions and workflows.\n\n" +
 			"When you recognize that a task matches one of the available skills, use this tool " +
-			"to load the full skill instructions.\n\n" +
-			"The skill will inject detailed instructions, workflows, and access to bundled " +
-			"resources (scripts, references, templates) into the conversation context.",
+			"to load the skill instructions (small skills inline; large skills return a section outline with line numbers to read on demand).\n\n" +
+			"The skill provides detailed instructions, workflows, and access to bundled " +
+			"resources (scripts, references, templates).",
 
 		parameters: Type.Object({
 			name: Type.String({
 				description: "The name of the skill to load (must match one of the available skills).",
 			}),
+		}),
+
+		prepareArguments: softPrepareArguments({
+			name: { aliases: ["skill", "skill_name", "skillName"] },
 		}),
 
 		renderShell: TOOL_SHELL,
@@ -68,7 +92,7 @@ export function createSkillTool(getSkills: () => readonly Skill[]): ToolDefiniti
 			return renderCompactCall("Skill", String(args.name || "..."), theme, context);
 		},
 
-		async execute(_toolCallId, params) {
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const loadable = getSkills().filter((s) => !s.disableModelInvocation);
 			const skill = loadable.find((s) => s.name === params.name);
 
@@ -81,6 +105,19 @@ export function createSkillTool(getSkills: () => readonly Skill[]): ToolDefiniti
 				);
 			}
 
+			const sessionId = ctx?.sessionManager?.getSessionId?.();
+			if (sessionId && loadedSkillsBySession.get(sessionId)?.has(skill.name)) {
+				return {
+					content: [
+						{
+							type: "text" as const,
+							text: `Skill "${skill.name}" is already loaded earlier in this session (${skill.filePath}). Re-read specific line ranges with read_range only if needed.`,
+						},
+					],
+					details: { header: skill.name, deduplicated: true },
+				} as any;
+			}
+
 			let rawContent: string;
 			try {
 				rawContent = fs.readFileSync(skill.filePath, "utf-8");
@@ -88,24 +125,60 @@ export function createSkillTool(getSkills: () => readonly Skill[]): ToolDefiniti
 				return errorResult(`failed to read skill file ${skill.filePath}: ${err.message}`);
 			}
 
-			const parts: string[] = [
-				`<loaded_skill name="${skill.name}">`,
-				stripFrontmatter(rawContent).trim(),
+			if (sessionId) {
+				let loaded = loadedSkillsBySession.get(sessionId);
+				if (!loaded) {
+					loaded = new Set<string>();
+					loadedSkillsBySession.set(sessionId, loaded);
+				}
+				loaded.add(skill.name);
+			}
+
+			const body = stripFrontmatter(rawContent).trim();
+			const maxInline = inlineMaxChars();
+			const parts: string[] = [`<loaded_skill name="${skill.name}">`];
+
+			if (body.length > maxInline) {
+				const totalLines = rawContent.split("\n").length;
+				const outline = extractMarkdownOutline(rawContent);
+				parts.push(
+					`This skill is ${body.length.toLocaleString("en-US")} characters (${totalLines} lines) — too large to inline whole.`,
+					`Skill file: ${skill.filePath}`,
+					skill.description ? `Summary: ${skill.description}` : "",
+					"",
+					"Sections (use read with read_range on the sections relevant to your task, and follow them as a strict checklist):",
+					...(outline.length > 0
+						? outline.map((s) => `- L${s.line}-L${s.endLine}: ${s.heading}`)
+						: [`- L1-L${totalLines}: full document`]),
+				);
+			} else {
+				parts.push(body);
+			}
+
+			parts.push(
 				"",
 				`Base directory for this skill: file://${skill.baseDir}`,
 				"Relative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.",
-			];
+			);
 
 			const skillFiles = collectSkillFiles(skill.baseDir);
 			if (skillFiles.length > 0) {
-				parts.push("", "<skill_files>", ...skillFiles.map((f) => `<file>${f}</file>`), "</skill_files>");
+				const shown = skillFiles.slice(0, MAX_SKILL_FILES);
+				const hidden = skillFiles.length - shown.length;
+				parts.push(
+					"",
+					"<skill_files>",
+					...shown.map((f) => `<file>${f}</file>`),
+					...(hidden > 0 ? [`<!-- ${hidden} more files in ${skill.baseDir}; use find to list all -->`] : []),
+					"</skill_files>",
+				);
 			}
 
 			parts.push("</loaded_skill>");
 
 			return {
-				content: [{ type: "text" as const, text: parts.join("\n") }],
-				details: { header: skill.name },
+				content: [{ type: "text" as const, text: parts.filter((p) => p !== undefined).join("\n") }],
+				details: { header: skill.name, stubbed: body.length > maxInline },
 			} as any;
 		},
 
@@ -115,17 +188,18 @@ export function createSkillTool(getSkills: () => readonly Skill[]): ToolDefiniti
 			const raw = content?.type === "text" ? String(content.text) : "";
 			const isError = context?.isError === true;
 			const name = result.details?.header ?? state?.headerTarget ?? String(context?.args?.name ?? "...");
+			const tag = result.details?.deduplicated ? "· already loaded" : result.details?.stubbed ? "· outline" : !isError && raw ? `· ${formatBytesCompact(Buffer.byteLength(raw, "utf8"))}` : undefined;
 			return renderCompactResult(
 				{
 					verb: "Skill",
 					target: name,
-					stat: !isError && raw ? `· ${formatBytesCompact(Buffer.byteLength(raw, "utf8"))}` : undefined,
+					stat: tag,
 					isError,
 					errorText: isError ? raw : undefined,
 					expanded,
 					fullBody: () =>
 						boxRendererWindowed(
-							() => [textSection(undefined, raw.startsWith("<loaded_skill") ? "skill loaded" : raw || "(no output)", raw.startsWith("<loaded_skill"))],
+							() => [textSection(undefined, raw || "(no output)")],
 							{ collapsed: { excerpts: COLLAPSED_EXCERPTS }, expanded: {} },
 							undefined,
 							expanded,

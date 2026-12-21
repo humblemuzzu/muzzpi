@@ -109,8 +109,8 @@ AGY still loads its own built-in system prompt and tools (safe mode); the append
 
 Omitting `_meta.antigravity.eagerMcpServers: ["pi"]` lets AGY honor per-tool `_meta: { "antigravity/alwaysLoad": true }` (sending `eagerMcpServers` forced all 37 tools eager and cost +5,233 tokens).
 
-- **Always open (22 + `mpl_render` + `pi_poll_tool`):** `bash`, `read`, `codemode`, `grep`, `ask`, `edit`, `find`, `skill`, `write`, `ls`, `chad`, `delegate`, `agents`, `read_web_page`, `web_search`, `read_session`, `search_sessions`, `computer`, `commit`, `screenshot`, `mpl_render`, `undo_edit`, `redo_edit`, `pi_poll_tool`.
-- **Lazy (15):** `review_code`, `oracle`, `librarian`, `finder`, `x_search`, `create_goal`, `update_goal`, `get_goal`, `commit_search`, `search_github`, `list_repositories`, `glob_github`, `diff`, `read_github`, `list_directory_github`. All 15 remain registered by name and load their schema on demand.
+- **Always open (17 + `pi_poll_tool`):** `bash`, `read`, `codemode`, `grep`, `ask`, `edit`, `find`, `skill`, `write`, `ls`, `chad`, `delegate`, `agents`, `review_code`, `read_web_page`, `web_search`, `commit`, `pi_poll_tool`.
+- **Lazy:** `oracle`, `librarian`, `finder`, `x_search`, `undo_edit`, `redo_edit`, `read_session`, `search_sessions`, `screenshot`, `computer`, `create_goal`, `update_goal`, `get_goal` (plus the 7 GitHub tools now exposed via `codemode`). All lazy tools remain registered by name and load their schema on demand.
 
 ---
 
