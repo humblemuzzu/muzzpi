@@ -1,3 +1,4 @@
+import type { ModelCost } from "@earendil-works/pi-ai";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { resolveAgyBinary, runAgyCommand } from "./process";
 
@@ -9,13 +10,60 @@ export const GEMINI_CONTEXT_WINDOW = 1_048_576;
 export const GEMINI_COMPACT_CEILING = 786_432;
 export const GEMINI_COMPACT_RESERVE_TOKENS = GEMINI_CONTEXT_WINDOW - GEMINI_COMPACT_CEILING;
 
-const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+const EFFORT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type AgyEffort = (typeof EFFORT_LEVELS)[number];
 
-const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+const ZERO_COST: ModelCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
-const EFFORT_SUFFIX_RE = /^(.*?)-(low|medium|high|xhigh|max)$/;
-const DISPLAY_EFFORT_RE = /\s*\((?:Low|Medium|High|XHigh|Extra|Max)\)\s*$/i;
+// Upstream earendil-works/pi official API-equivalent rates ($/1M tokens, from google.json & anthropic.json).
+// Models with no published API rate (e.g. gemini-helium) stay at ZERO_COST unless found in Pi's live catalog.
+const CATALOG_COST_FALLBACKS: Record<string, ModelCost> = {
+	"gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 },
+	"gemini-4-carbon": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0 },
+	"gemini-helium": { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 },
+	"gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 },
+	"gemini-4-argon": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0 },
+	"gemini-3.5-flash-lite": { input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0 },
+	"gemini-3.1-pro-preview": {
+		input: 2,
+		output: 12,
+		cacheRead: 0.2,
+		cacheWrite: 0,
+		tiers: [{ inputTokensAbove: 200_000, input: 4, output: 18, cacheRead: 0.4, cacheWrite: 0 }],
+	} as ModelCost,
+	"gemini-pro-orchestrator-neon": { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 },
+	"gemini-pro-orchestrator": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0 },
+};
+
+// Matches upstream earendil-works/pi google-ai-ultra.ts inputLimits (100 MB request, 3,600 images).
+export const GEMINI_INPUT_LIMITS = {
+	maxRequestBytes: 100 * 1024 * 1024,
+	images: {
+		maxPerRequest: 3600,
+		resize: { maxWidth: 2000, maxHeight: 2000, maxBytes: 4_718_592, jpegQuality: 80 },
+	},
+};
+
+export type CatalogCostLookup = (provider: string, modelId: string) => { cost?: ModelCost; inputLimits?: unknown } | undefined;
+
+export function resolveModelCost(modelId: string, lookup?: CatalogCostLookup): ModelCost {
+	const directProvider = modelId.startsWith("claude-") ? "anthropic" : "google";
+	const canonicalId =
+		modelId === "gemini-pro-orchestrator-neon"
+			? "gemini-4-neon"
+			: modelId === "gemini-pro-orchestrator"
+				? "gemini-4-carbon"
+				: modelId;
+	const fromCatalog = lookup?.(directProvider, canonicalId)?.cost;
+	if (fromCatalog && (fromCatalog.input > 0 || fromCatalog.output > 0)) {
+		return { ...fromCatalog };
+	}
+	const fallback = CATALOG_COST_FALLBACKS[modelId] ?? CATALOG_COST_FALLBACKS[canonicalId];
+	return fallback ? { ...fallback } : { ...ZERO_COST };
+}
+
+const EFFORT_SUFFIX_RE = /^(.*?)-(minimal|low|medium|high|xhigh|max)$/;
+const DISPLAY_EFFORT_RE = /\s*\((?:Minimal|Low|Medium|High|XHigh|Extra|Max)\)\s*$/i;
 
 export interface DiscoveredModel {
 	id: string;
@@ -28,14 +76,14 @@ export interface DiscoveredModel {
 export const SEED_MODELS: readonly DiscoveredModel[] = [
 	{
 		id: "gemini-4-neon",
-		name: "Gemini 4 Neon",
+		name: "Gemini Neon",
 		efforts: ["low", "medium", "high", "xhigh"],
 		contextWindow: GEMINI_CONTEXT_WINDOW,
 		maxTokens: 65_536,
 	},
 	{
 		id: "gemini-4-carbon",
-		name: "Gemini 4 Carbon",
+		name: "Gemini Carbon",
 		efforts: ["low", "medium", "high"],
 		contextWindow: GEMINI_CONTEXT_WINDOW,
 		maxTokens: 65_536,
@@ -49,7 +97,7 @@ export const SEED_MODELS: readonly DiscoveredModel[] = [
 	},
 	{
 		id: "gemini-4-hydrogen",
-		name: "Gemini 4 Hydrogen",
+		name: "Gemini Hydrogen",
 		efforts: ["low", "medium", "high", "xhigh"],
 		contextWindow: GEMINI_CONTEXT_WINDOW,
 		maxTokens: 65_536,
@@ -84,9 +132,8 @@ export function buildThinkingLevelMap(
 	const has = new Set<string>(efforts);
 	const map: Record<string, string | null> = {
 		off: null,
-		minimal: null,
 	};
-	for (const level of ["low", "medium", "high", "xhigh", "max"] as const) {
+	for (const level of ["minimal", "low", "medium", "high", "xhigh", "max"] as const) {
 		map[level] = has.has(level) ? level : null;
 	}
 	return map;
@@ -100,9 +147,9 @@ export function mapThinkingLevelToAcp(
 	const normalized = requested.toLowerCase();
 	if (available.includes(normalized)) return normalized;
 	const fallbacks: Record<string, readonly string[]> = {
-		off: ["low", "medium"],
-		minimal: ["low", "medium"],
-		low: ["low", "medium"],
+		off: ["minimal", "low", "medium"],
+		minimal: ["minimal", "low", "medium"],
+		low: ["low", "minimal", "medium"],
 		medium: ["medium", "low", "high"],
 		high: ["high", "medium", "xhigh"],
 		xhigh: ["xhigh", "high", "medium"],
@@ -116,17 +163,25 @@ export function stripEffortSuffix(modelId: string): string {
 	return modelId.replace(EFFORT_SUFFIX_RE, "$1");
 }
 
-export function toProviderModels(models: readonly DiscoveredModel[]): ProviderModelConfig[] {
+export function toProviderModels(
+	models: readonly DiscoveredModel[],
+	lookup?: CatalogCostLookup,
+): ProviderModelConfig[] {
 	return models.map((m) => {
 		const thinkingLevelMap = buildThinkingLevelMap(m.efforts);
+		const isClaude = m.id.startsWith("claude-");
+		const inputLimits = isClaude
+			? lookup?.("anthropic", m.id)?.inputLimits
+			: GEMINI_INPUT_LIMITS;
 		return {
 			id: m.id,
 			name: `${m.name} (AGY ACP)`,
 			reasoning: m.efforts.length > 0,
 			input: ["text", "image"] as ("text" | "image")[],
-			cost: { ...ZERO_COST },
+			cost: resolveModelCost(m.id, lookup),
 			contextWindow: m.contextWindow,
 			maxTokens: m.maxTokens,
+			...(inputLimits ? { inputLimits } : {}),
 			...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 		} as ProviderModelConfig;
 	});

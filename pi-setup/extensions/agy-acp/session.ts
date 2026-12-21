@@ -1,4 +1,5 @@
 import {
+	calculateCost,
 	createAssistantMessageEventStream,
 	getCurrentSystemPrompt,
 	getCurrentTools,
@@ -110,6 +111,11 @@ interface ActiveTurnController {
 	readonly suspendedIds: Set<string>;
 	attachSink: (sink: ActiveTurnSink) => void;
 	detachSink: () => void;
+	consumeStepUsage: (finalUsage?: AcpPromptUsage) => {
+		usage: AcpPromptUsage | undefined;
+		contextUsed: number | undefined;
+		isPerStepDelta: boolean;
+	};
 	cancel: (reason?: string) => void;
 }
 
@@ -229,10 +235,52 @@ function extractTierName(meta: AcpSessionMeta | undefined): string | undefined {
 	return typeof name === "string" && name.trim() ? name.trim() : undefined;
 }
 
+export function extractTurnUsage(update: Record<string, unknown>): AcpPromptUsage | undefined {
+	const meta = isRecord(update._meta) ? update._meta : undefined;
+	const agy = isRecord(meta?.antigravity) ? meta.antigravity : undefined;
+	const raw = isRecord(agy?.turnUsage) ? agy.turnUsage : undefined;
+	if (!raw) return undefined;
+	const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+	const inputTokens = num(raw.inputTokens);
+	const outputTokens = num(raw.outputTokens);
+	const cachedReadTokens = num(raw.cachedReadTokens);
+	const cachedWriteTokens = num(raw.cachedWriteTokens);
+	const thoughtTokens = num(raw.thoughtTokens);
+	const totalTokens = num(raw.totalTokens);
+	if (
+		inputTokens === undefined &&
+		outputTokens === undefined &&
+		cachedReadTokens === undefined &&
+		totalTokens === undefined
+	) {
+		return undefined;
+	}
+	return { inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens, thoughtTokens, totalTokens };
+}
+
+export function subtractTurnUsage(
+	current: AcpPromptUsage,
+	previous: AcpPromptUsage | undefined,
+): AcpPromptUsage {
+	if (!previous) return { ...current };
+	const diff = (a: number | undefined, b: number | undefined) => Math.max(0, (a ?? 0) - (b ?? 0));
+	const hasThought = current.thoughtTokens !== undefined || previous.thoughtTokens !== undefined;
+	return {
+		inputTokens: diff(current.inputTokens, previous.inputTokens),
+		outputTokens: diff(current.outputTokens, previous.outputTokens),
+		cachedReadTokens: diff(current.cachedReadTokens, previous.cachedReadTokens),
+		cachedWriteTokens: diff(current.cachedWriteTokens, previous.cachedWriteTokens),
+		...(hasThought ? { thoughtTokens: diff(current.thoughtTokens, previous.thoughtTokens) } : {}),
+		totalTokens: diff(current.totalTokens, previous.totalTokens),
+	};
+}
+
 export function applyAcpUsage(
 	output: AssistantMessage,
 	usage: AcpPromptUsage | undefined,
 	contextUsed: number | undefined,
+	model?: Model<Api>,
+	isPerStepDelta = false,
 ): void {
 	if (!usage && (!contextUsed || contextUsed <= 0)) return;
 	const rawInput = usage?.inputTokens ?? 0;
@@ -242,17 +290,34 @@ export function applyAcpUsage(
 	const rawOut = usage?.outputTokens ?? 0;
 	// AGY's outputTokens already includes thoughtTokens; guard against legacy splits.
 	const outTokens = thought !== undefined ? Math.max(rawOut, thought) : rawOut;
-	// ACP prompt usage sums every step of the turn, while Pi reads totalTokens for
-	// context size and input + cacheRead for overflow. Occupancy comes from the last
-	// usage_update and caps the prompt-side fields so multi-step turns never look
-	// like an overflow or a threshold compaction.
-	const occupancy =
-		contextUsed && contextUsed > 0
-			? contextUsed
-			: (usage?.totalTokens ?? rawInput + outTokens + rawCacheRead + rawCacheWrite);
-	const cacheRead = Math.min(rawCacheRead, occupancy);
-	const input = Math.min(rawInput, Math.max(0, occupancy - cacheRead));
-	const cacheWrite = Math.min(rawCacheWrite, Math.max(0, occupancy - cacheRead - input));
+	const rawPrompt = rawInput + rawCacheRead + rawCacheWrite;
+
+	let input = rawInput;
+	let cacheRead = rawCacheRead;
+	let cacheWrite = rawCacheWrite;
+	let occupancy: number;
+
+	if (isPerStepDelta) {
+		// Exact single-step delta from `_meta.antigravity.turnUsage`: preserve true input/cache split.
+		occupancy =
+			contextUsed && contextUsed > 0
+				? contextUsed
+				: (usage?.totalTokens ?? rawPrompt + outTokens);
+	} else {
+		// Fallback when an older/test ACP server reports only cumulative prompt usage without per-step turnUsage:
+		// scale prompt buckets proportionally to occupancy so cache hit ratio is preserved instead of wiping input to 0.
+		occupancy =
+			contextUsed && contextUsed > 0
+				? contextUsed
+				: (usage?.totalTokens ?? rawPrompt + outTokens);
+		const promptCap = Math.max(0, occupancy);
+		if (rawPrompt > promptCap && rawPrompt > 0) {
+			const scale = promptCap / rawPrompt;
+			cacheRead = Math.round(rawCacheRead * scale);
+			cacheWrite = Math.round(rawCacheWrite * scale);
+			input = Math.max(0, promptCap - cacheRead - cacheWrite);
+		}
+	}
 
 	output.usage = {
 		input,
@@ -263,6 +328,9 @@ export function applyAcpUsage(
 		totalTokens: occupancy,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};
+	if (model) {
+		calculateCost(model, output.usage);
+	}
 }
 
 function mapStopReason(stopReason: string | undefined): AssistantMessage["stopReason"] {
@@ -748,6 +816,9 @@ export class AgyAcpManager {
 				stream.push({ type: "toolcall_end", contentIndex, toolCall: block, partial: output });
 			}
 
+			const step = turn.consumeStepUsage();
+			applyAcpUsage(output, step.usage, step.contextUsed, model, step.isPerStepDelta);
+
 			output.stopReason = "toolUse";
 			stream.push({ type: "done", reason: "toolUse", message: output });
 			stream.end();
@@ -755,6 +826,7 @@ export class AgyAcpManager {
 		};
 
 		const finishDone = (
+			turn: ActiveTurnController | undefined,
 			result: AcpPromptResult,
 			contextUsed: number | undefined,
 			syncCommit?: (finalMsg: AssistantMessage) => void,
@@ -767,7 +839,12 @@ export class AgyAcpManager {
 				.map((b) => b.text)
 				.join("");
 			const failure = detectPromptFailure(result, joinedText);
-			applyAcpUsage(output, result.usage, contextUsed);
+			if (turn) {
+				const step = turn.consumeStepUsage(result.usage);
+				applyAcpUsage(output, step.usage, step.contextUsed ?? contextUsed, model, step.isPerStepDelta);
+			} else {
+				applyAcpUsage(output, result.usage, contextUsed, model, false);
+			}
 
 			if (failure) {
 				output.stopReason = "error";
@@ -831,7 +908,7 @@ export class AgyAcpManager {
 						onToolBatch: (calls) => finishToolCalls(existingTurn, calls),
 						onPromptDone: (res, used) => {
 							const binding = this.bindings.get(sessionKey);
-							finishDone(res, used, (finalMsg) => {
+							finishDone(existingTurn, res, used, (finalMsg) => {
 								if (binding) {
 									const nextTranscript = [...visible, finalMsg];
 									binding.syncedCount = nextTranscript.length;
@@ -1091,6 +1168,8 @@ export class AgyAcpManager {
 			let queuedCalls: IncomingPiToolCall[] = [];
 			let batchTimer: ReturnType<typeof setTimeout> | undefined;
 			let lastContextUsed: number | undefined;
+			let latestTurnUsage: AcpPromptUsage | undefined;
+			let emittedTurnUsage: AcpPromptUsage | undefined;
 			let completedResult: AcpPromptResult | undefined;
 			let completedError: { error: Error; aborted: boolean } | undefined;
 			let cancelled = false;
@@ -1148,6 +1227,19 @@ export class AgyAcpManager {
 				detachSink: () => {
 					currentSink = undefined;
 				},
+				consumeStepUsage: (finalUsage?: AcpPromptUsage) => {
+					const cumulative = finalUsage ?? latestTurnUsage;
+					if (cumulative && (latestTurnUsage !== undefined || emittedTurnUsage !== undefined)) {
+						const delta = subtractTurnUsage(cumulative, emittedTurnUsage);
+						emittedTurnUsage = cumulative;
+						return { usage: delta, contextUsed: lastContextUsed, isPerStepDelta: true };
+					}
+					if (cumulative) {
+						emittedTurnUsage = cumulative;
+						return { usage: cumulative, contextUsed: lastContextUsed, isPerStepDelta: false };
+					}
+					return { usage: undefined, contextUsed: lastContextUsed, isPerStepDelta: false };
+				},
 				cancel: (reason?: string) => {
 					cancelled = true;
 					const msg = reason || "Antigravity ACP turn cancelled";
@@ -1187,6 +1279,10 @@ export class AgyAcpManager {
 					case "usage_update": {
 						if (typeof update.used === "number" && Number.isFinite(update.used) && update.used > 0) {
 							lastContextUsed = update.used;
+						}
+						const turnUsage = extractTurnUsage(update as Record<string, unknown>);
+						if (turnUsage) {
+							latestTurnUsage = turnUsage;
 						}
 						break;
 					}
@@ -1258,7 +1354,7 @@ export class AgyAcpManager {
 				onThinking: appendThinking,
 				onText: appendText,
 				onToolBatch: (calls) => finishToolCalls(controller, calls),
-				onPromptDone: (res, used) => finishDone(res, used, commitSync),
+				onPromptDone: (res, used) => finishDone(controller, res, used, commitSync),
 				onPromptError: (err, aborted) => finishError(err, aborted),
 			});
 

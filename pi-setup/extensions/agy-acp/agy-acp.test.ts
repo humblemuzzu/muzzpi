@@ -12,10 +12,12 @@ import {
 	GEMINI_COMPACT_CEILING,
 	GEMINI_COMPACT_RESERVE_TOKENS,
 	GEMINI_CONTEXT_WINDOW,
+	GEMINI_INPUT_LIMITS,
 	SEED_MODELS,
 	buildThinkingLevelMap,
 	mapThinkingLevelToAcp,
 	parseAgyModelsOutput,
+	resolveModelCost,
 	toProviderModels,
 } from "./models";
 import { AGY_AUTO_COMPACT_OVERRIDE, AcpClient, buildAgyChildEnv } from "./process";
@@ -34,7 +36,14 @@ import {
 import { flattenConfigChoices, redactSecrets } from "./protocol";
 import { formatQuotaHudLabel, formatQuotaReport, parseAgyUsageJson } from "./quota";
 import { AcpRpc, AcpRpcError } from "./rpc";
-import { AgyAcpManager, applyAcpUsage, formatAgyNativeToolNote, isInternalPiMcpCall } from "./session";
+import {
+	AgyAcpManager,
+	applyAcpUsage,
+	extractTurnUsage,
+	formatAgyNativeToolNote,
+	isInternalPiMcpCall,
+	subtractTurnUsage,
+} from "./session";
 
 const TEST_MODEL: Model<any> = {
 	id: "gemini-4-neon",
@@ -701,18 +710,90 @@ rl.on("line", async (line) => {
 			stopReason: "stop",
 			timestamp: 0,
 		};
+		const neonModel = {
+			...TEST_MODEL,
+			id: "gemini-4-neon",
+			cost: resolveModelCost("gemini-4-neon"),
+		};
 		applyAcpUsage(
 			msg,
 			{ inputTokens: 349570, outputTokens: 79806, cachedReadTokens: 11888735, thoughtTokens: 32585 },
 			315498,
+			neonModel,
 		);
 		expect(msg.usage.totalTokens).toBe(315498);
-		expect(msg.usage.cacheRead).toBe(315498);
-		expect(msg.usage.input).toBe(0);
-		expect(msg.usage.input + msg.usage.cacheRead).toBeLessThanOrEqual(315498);
-		expect(msg.usage.input + msg.usage.cacheRead).toBeLessThanOrEqual(GEMINI_CONTEXT_WINDOW);
+		expect(msg.usage.input).toBeGreaterThan(0);
+		expect(msg.usage.cacheRead).toBeLessThan(315498);
+		expect(msg.usage.input + msg.usage.cacheRead).toBe(315498);
+		expect(msg.usage.cacheRead / (msg.usage.input + msg.usage.cacheRead)).toBeCloseTo(11888735 / (11888735 + 349570), 3);
 		expect(msg.usage.output).toBe(79806);
 		expect(msg.usage.reasoning).toBe(32585);
+		expect(msg.usage.cost.total).toBeGreaterThan(0);
+	});
+
+	test("per-step turnUsage deltas, calculateCost, upstream pricing, inputLimits, and minimal effort match upstream Pi", () => {
+		const step1Update = {
+			sessionUpdate: "usage_update",
+			used: 19_079,
+			size: 1_048_576,
+			_meta: {
+				antigravity: {
+					turnUsage: { inputTokens: 18_954, outputTokens: 125, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 92, totalTokens: 19_079 },
+				},
+			},
+		};
+		const step2Update = {
+			sessionUpdate: "usage_update",
+			used: 19_123,
+			size: 1_048_576,
+			_meta: {
+				antigravity: {
+					turnUsage: { inputTokens: 21_501, outputTokens: 143, cachedReadTokens: 16_558, cachedWriteTokens: 0, thoughtTokens: 108, totalTokens: 38_202 },
+				},
+			},
+		};
+		const u1 = extractTurnUsage(step1Update)!;
+		const u2 = extractTurnUsage(step2Update)!;
+		const d1 = subtractTurnUsage(u1, undefined);
+		const d2 = subtractTurnUsage(u2, u1);
+		expect(d1).toEqual({ inputTokens: 18_954, outputTokens: 125, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 92, totalTokens: 19_079 });
+		expect(d2).toEqual({ inputTokens: 2_547, outputTokens: 18, cachedReadTokens: 16_558, cachedWriteTokens: 0, thoughtTokens: 16, totalTokens: 19_123 });
+
+		const neon = { ...TEST_MODEL, id: "gemini-4-neon", cost: resolveModelCost("gemini-4-neon") };
+		const msg2: AssistantMessage = {
+			role: "assistant",
+			content: [],
+			api: AGY_API_ID,
+			provider: AGY_PROVIDER_ID,
+			model: "gemini-4-neon",
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			stopReason: "stop",
+			timestamp: 0,
+		};
+		applyAcpUsage(msg2, d2, 19_123, neon, true);
+		expect(msg2.usage.input).toBe(2_547);
+		expect(msg2.usage.cacheRead).toBe(16_558);
+		expect(msg2.usage.output).toBe(18);
+		expect(msg2.usage.reasoning).toBe(16);
+		expect(msg2.usage.totalTokens).toBe(19_123);
+		// Exact Neon API rate: 2547 * $3/1M + 16558 * $0.15/1M + 18 * $15/1M
+		const expectedCost = (2_547 * 3 + 16_558 * 0.15 + 18 * 15) / 1_000_000;
+		expect(msg2.usage.cost.total).toBeCloseTo(expectedCost, 8);
+
+		// Upstream catalog pricing, inputLimits, and minimal effort support
+		expect(resolveModelCost("gemini-4-neon")).toEqual({ input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 });
+		expect(resolveModelCost("gemini-4-carbon")).toEqual({ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0 });
+		expect(resolveModelCost("gemini-helium")).toEqual({ input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 });
+		expect(resolveModelCost("gemini-4-hydrogen")).toEqual({ input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 });
+		expect(
+			resolveModelCost("gemini-helium", () => ({ cost: { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 0 } })),
+		).toEqual({ input: 1, output: 5, cacheRead: 0.1, cacheWrite: 0 });
+
+		const providerModels = toProviderModels(SEED_MODELS);
+		const neonDef = providerModels.find((m) => m.id === "gemini-4-neon") as any;
+		expect(neonDef.cost).toEqual({ input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 });
+		expect(neonDef.inputLimits).toEqual(GEMINI_INPUT_LIMITS);
+		expect(buildThinkingLevelMap(["minimal", "low", "high"])?.minimal).toBe("minimal");
 	});
 
 	test("formatAgyNativeToolNote hides AGY internal update_steps notes", () => {

@@ -121,6 +121,11 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 		paintHud(true);
 	};
 
+	const catalogLookup = (ctx: ExtensionContext | undefined) =>
+		ctx?.modelRegistry
+			? (provider: string, id: string) => ctx.modelRegistry.find(provider, id) as any
+			: undefined;
+
 	const registerModels = (models = toProviderModels(SEED_MODELS)): void => {
 		pi.registerProvider(AGY_PROVIDER_ID, {
 			name: "Antigravity (agy acp)",
@@ -149,10 +154,15 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 		prewarmTimer.unref?.();
 	};
 
+	let syncedCatalogPrices = false;
 	pi.on("session_start", async (_event, ctx) => {
 		alive = true;
 		ctxRef = ctx;
 		manager.setUiContext(ctx);
+		if (!syncedCatalogPrices) {
+			syncedCatalogPrices = true;
+			registerModels(toProviderModels(SEED_MODELS, catalogLookup(ctx)));
+		}
 		restoreBranchBinding(ctx);
 		paintHud(true);
 		scheduleWarmAndQuota(ctx, PREWARM_DELAY_MS);
@@ -221,7 +231,7 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 			if (found?.name === "models") {
 				try {
 					const discovered = await fetchAgyModels();
-					registerModels(toProviderModels(discovered));
+					registerModels(toProviderModels(discovered, catalogLookup(ctx)));
 					ctx.ui.notify(
 						`Refreshed ${discovered.length} Antigravity models: ${discovered.map((m) => m.id).join(", ")}`,
 						"info",
