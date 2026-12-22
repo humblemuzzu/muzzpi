@@ -5,7 +5,9 @@
     "antigravity/gemini-helium",
     "antigravity/gemini-4-hydrogen",
     "antigravity/gemini-pro-orchestrator-neon",
-    "antigravity/gemini-pro-orchestrator"
+    "antigravity/gemini-pro-orchestrator",
+    "antigravity/claude-opus-5-5",
+    "antigravity/claude-sonnet-5-5"
   ],
   "opencode": [
     "opencode-go/deepseek-v4.1-flash",

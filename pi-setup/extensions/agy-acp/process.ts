@@ -16,6 +16,7 @@ import {
 	type AcpRequestPermissionParams,
 	type AcpRequestPermissionResult,
 	type AcpSessionOpenParams,
+	type AcpSessionForkParams,
 	type AcpSessionResumeParams,
 	type AcpSessionState,
 	type AcpSessionUpdateNotification,
@@ -33,7 +34,7 @@ const MAX_STDERR_BUF_CHARS = 64 * 1024;
 const MAX_SUBCOMMAND_OUTPUT_BYTES = 2 * 1024 * 1024;
 const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "::1"] as const;
 
-export const AGY_AUTO_COMPACT_OVERRIDE = "75%";
+export const AGY_AUTO_COMPACT_OVERRIDE = "983040";
 
 const liveChildGroups = new Set<number>();
 let exitHookRegistered = false;
@@ -249,6 +250,10 @@ export class AcpClient {
 		return this.initResult?.agentCapabilities?.sessionCapabilities?.resume !== undefined;
 	}
 
+	get supportsFork(): boolean {
+		return this.initResult?.agentCapabilities?.sessionCapabilities?.fork !== undefined;
+	}
+
 	get supportsImagePrompt(): boolean {
 		return this.initResult?.agentCapabilities?.promptCapabilities?.image !== false;
 	}
@@ -310,6 +315,13 @@ export class AcpClient {
 
 	resumeSession(params: AcpSessionResumeParams, signal?: AbortSignal): Promise<AcpSessionState> {
 		return this.requireRpc().request<AcpSessionState>("session/resume", params, {
+			timeoutMs: CONTROL_TIMEOUT_MS,
+			signal,
+		});
+	}
+
+	forkSession(params: AcpSessionForkParams, signal?: AbortSignal): Promise<AcpSessionState> {
+		return this.requireRpc().request<AcpSessionState>("session/fork", params, {
 			timeoutMs: CONTROL_TIMEOUT_MS,
 			signal,
 		});

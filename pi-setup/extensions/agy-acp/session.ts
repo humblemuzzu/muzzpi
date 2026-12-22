@@ -58,6 +58,9 @@ import {
 } from "./prompt";
 
 const TOOL_BATCH_COALESCE_MS = 8;
+const TOOL_BATCH_MAX_WAIT_MS = 24;
+const MCP_PRELOAD_WAIT_MS = 250;
+const MCP_PRELOAD_RETRY_WAIT_MS = 1_000;
 
 export interface PersistedAgyBinding {
 	piSessionId: string;
@@ -67,6 +70,7 @@ export interface PersistedAgyBinding {
 	prefixHash: string;
 	systemHash: string;
 	toolsSignature: string;
+	lastMessageId?: string;
 }
 
 export interface AgySessionBinding {
@@ -82,6 +86,10 @@ export interface AgySessionBinding {
 	currentModel?: string;
 	currentThought?: string;
 	tierName?: string;
+	lastMessageId?: string;
+	mustFork?: boolean;
+	allowEndFork?: boolean;
+	lastContextUsed?: number;
 }
 
 export interface AgyRuntimeSnapshot {
@@ -100,7 +108,11 @@ interface ActiveTurnSink {
 	onThinking: (delta: string) => void;
 	onText: (delta: string) => void;
 	onToolBatch: (calls: IncomingPiToolCall[]) => void;
-	onPromptDone: (result: AcpPromptResult, contextUsed: number | undefined) => void;
+	onPromptDone: (
+		result: AcpPromptResult,
+		contextUsed: number | undefined,
+		lastMessageId: string | undefined,
+	) => void;
 	onPromptError: (error: Error, aborted: boolean) => void;
 }
 
@@ -263,6 +275,15 @@ export function subtractTurnUsage(
 	previous: AcpPromptUsage | undefined,
 ): AcpPromptUsage {
 	if (!previous) return { ...current };
+	const curPrompt = (current.inputTokens ?? 0) + (current.cachedReadTokens ?? 0) + (current.cachedWriteTokens ?? 0);
+	const prevPrompt = (previous.inputTokens ?? 0) + (previous.cachedReadTokens ?? 0) + (previous.cachedWriteTokens ?? 0);
+	// Treat a drop in cumulative totals (e.g. backend compaction or counter reset) as a fresh baseline.
+	if (
+		(current.totalTokens !== undefined && previous.totalTokens !== undefined && current.totalTokens < previous.totalTokens) ||
+		curPrompt < prevPrompt
+	) {
+		return { ...current };
+	}
 	const diff = (a: number | undefined, b: number | undefined) => Math.max(0, (a ?? 0) - (b ?? 0));
 	const hasThought = current.thoughtTokens !== undefined || previous.thoughtTokens !== undefined;
 	return {
@@ -350,7 +371,11 @@ function mapStopReason(stopReason: string | undefined): AssistantMessage["stopRe
 function normalizeQuotaMessage(message: string): string {
 	const cleaned = message.replace(/\s+/g, " ").trim();
 	if (/quota exceeded/i.test(cleaned)) return cleaned;
-	if (/Usage Limit Reached|reached your current quota|usage limit/i.test(cleaned)) {
+	if (
+		/Usage Limit Reached|5-hour usage limit reached|reached your current quota|third-party quota reached|AI credits balance is too low|out of prepaid AI credits|INSUFFICIENT_G1_CREDITS_BALANCE|\busage limit\b/i.test(
+			cleaned,
+		)
+	) {
 		return `Antigravity quota exceeded: ${cleaned}`;
 	}
 	return cleaned;
@@ -394,6 +419,7 @@ export function formatAgyNativeToolNote(toolObj: {
 export class AgyAcpManager {
 	readonly bridge = new PiMcpBridge();
 	private readonly clientFactory: (options: AcpClientOptions) => AcpClient;
+	private readonly verifyMcpPreload: boolean;
 	private client?: AcpClient;
 	private unsubscribeUpdates?: () => void;
 	private readonly updateListeners = new Set<(n: AcpSessionUpdateNotification) => void>();
@@ -410,16 +436,25 @@ export class AgyAcpManager {
 		clientFactory?: (opts: AcpClientOptions) => AcpClient;
 		onTurnComplete?: () => void;
 		onBindingSaved?: (record: PersistedAgyBinding) => void;
+		verifyMcpPreload?: boolean;
 	}) {
 		this.clientFactory = options?.clientFactory ?? ((opts) => new AcpClient(opts));
 		this.onTurnComplete = options?.onTurnComplete;
 		this.onBindingSaved = options?.onBindingSaved;
+		this.verifyMcpPreload = options?.verifyMcpPreload ?? true;
 	}
 
-	restoreBinding(record: PersistedAgyBinding): void {
+	restoreBinding(
+		record: PersistedAgyBinding,
+		options?: { mustFork?: boolean; allowEndFork?: boolean; targetSessionId?: string },
+	): void {
 		if (!record.piSessionId || !record.acpSessionId || record.syncedCount <= 0) return;
-		if (this.bindings.has(record.piSessionId)) return;
-		this.bindings.set(record.piSessionId, {
+		const mustFork = options?.mustFork === true;
+		const allowEndFork = options?.allowEndFork === true;
+		if (mustFork && !record.lastMessageId && !allowEndFork) return;
+		const targetKey = options?.targetSessionId || (mustFork ? this.uiContext?.sessionManager.getSessionId() : undefined) || record.piSessionId;
+		if (this.bindings.has(targetKey)) return;
+		this.bindings.set(targetKey, {
 			acpSessionId: record.acpSessionId,
 			cwd: record.cwd,
 			attached: false,
@@ -428,6 +463,9 @@ export class AgyAcpManager {
 			systemHash: record.systemHash,
 			toolsSignature: record.toolsSignature,
 			configOptions: [],
+			...(record.lastMessageId ? { lastMessageId: record.lastMessageId } : {}),
+			...(mustFork ? { mustFork: true } : {}),
+			...(allowEndFork ? { allowEndFork: true } : {}),
 		});
 	}
 
@@ -906,13 +944,14 @@ export class AgyAcpManager {
 						onThinking: appendThinking,
 						onText: appendText,
 						onToolBatch: (calls) => finishToolCalls(existingTurn, calls),
-						onPromptDone: (res, used) => {
+						onPromptDone: (res, used, msgId) => {
 							const binding = this.bindings.get(sessionKey);
 							finishDone(existingTurn, res, used, (finalMsg) => {
 								if (binding) {
 									const nextTranscript = [...visible, finalMsg];
 									binding.syncedCount = nextTranscript.length;
 									binding.prefixHash = hashPrefix(nextTranscript, nextTranscript.length);
+									binding.lastMessageId = msgId;
 									this.onBindingSaved?.({
 										piSessionId: sessionKey,
 										acpSessionId: binding.acpSessionId,
@@ -921,6 +960,7 @@ export class AgyAcpManager {
 										prefixHash: binding.prefixHash,
 										systemHash: binding.systemHash,
 										toolsSignature: binding.toolsSignature,
+										...(binding.lastMessageId ? { lastMessageId: binding.lastMessageId } : {}),
 									});
 								}
 							});
@@ -994,58 +1034,78 @@ export class AgyAcpManager {
 			let binding: AgySessionBinding | undefined;
 			let isFresh = true;
 
+			const attachExistingSession = async (
+				prev: AgySessionBinding,
+				mode: "fork" | "resume",
+			): Promise<AgySessionBinding | undefined> => {
+				let createdRoute: McpBridgeRoute | undefined;
+				try {
+					const route =
+						prev.route ?? (piTools.length > 0 ? this.bridge.createRoute(piTools, options?.sessionId) : undefined);
+					if (!prev.route && route) createdRoute = route;
+					const mcpServers =
+						route && client.supportsHttpMcp
+							? [route.toAcpMcpServer()].filter((s): s is NonNullable<typeof s> => s !== undefined)
+							: [];
+					const meta: Record<string, unknown> = {};
+					if (mode === "fork" && prev.lastMessageId) {
+						meta.jetbrains = { air: { fork: { messageId: prev.lastMessageId } } };
+					}
+					if (systemAppend && client.supportsSystemPromptAppend) {
+						meta.antigravity = { systemPrompt: { append: systemAppend } };
+					}
+					const params = {
+						sessionId: prev.acpSessionId,
+						cwd,
+						mcpServers,
+						...(Object.keys(meta).length > 0 ? { _meta: meta as any } : {}),
+					};
+					const state =
+						mode === "fork"
+							? await client.forkSession(params, options?.signal)
+							: await client.resumeSession(params, options?.signal);
+					if (mode === "fork") {
+						prev.acpSessionId = state.sessionId;
+						prev.mustFork = false;
+						prev.allowEndFork = false;
+					}
+					prev.route = route;
+					prev.attached = true;
+					prev.systemHash = systemHash;
+					prev.tierName = extractTierName(state._meta) ?? prev.tierName;
+					if (state.configOptions?.length) {
+						this.ingestConfigOptions(prev, state.configOptions);
+					}
+					return prev;
+				} catch {
+					createdRoute?.dispose();
+					prev.route?.dispose();
+					this.bindings.delete(sessionKey);
+					return undefined;
+				}
+			};
+
 			if (!isEphemeral) {
 				const prev = this.bindings.get(sessionKey);
 				const prefixStillMatches =
 					prev !== undefined &&
 					prev.cwd === cwd &&
 					prev.toolsSignature === toolsSignature &&
-					prev.systemHash === systemHash &&
 					prev.syncedCount > 0 &&
 					visible.length > prev.syncedCount &&
 					hashPrefix(visible, prev.syncedCount) === prev.prefixHash;
 
 				if (prefixStillMatches) {
 					if (prev.attached) {
+						prev.systemHash = systemHash;
 						binding = prev;
 						isFresh = false;
-					} else if (client.supportsResume) {
-						let createdRoute: McpBridgeRoute | undefined;
-						try {
-							const route = prev.route ?? (piTools.length > 0 ? this.bridge.createRoute(piTools, options?.sessionId) : undefined);
-							if (!prev.route && route) createdRoute = route;
-							const mcpServers =
-								route && client.supportsHttpMcp
-									? [route.toAcpMcpServer()].filter(
-											(s): s is NonNullable<typeof s> => s !== undefined,
-										)
-									: [];
-							const meta: Record<string, unknown> = {};
-							if (systemAppend && client.supportsSystemPromptAppend) {
-								meta.systemPrompt = { append: systemAppend };
-							}
-							const resumed = await client.resumeSession(
-								{
-									sessionId: prev.acpSessionId,
-									cwd,
-									mcpServers,
-									...(Object.keys(meta).length > 0 ? { _meta: { antigravity: meta } } : {}),
-								},
-								options?.signal,
-							);
-							prev.route = route;
-							prev.attached = true;
-							prev.tierName = extractTierName(resumed._meta) ?? prev.tierName;
-							if (resumed.configOptions?.length) {
-								this.ingestConfigOptions(prev, resumed.configOptions);
-							}
-							binding = prev;
-							isFresh = false;
-						} catch {
-							createdRoute?.dispose();
-							prev.route?.dispose();
-							this.bindings.delete(sessionKey);
-						}
+					} else if (prev.mustFork && (prev.lastMessageId || prev.allowEndFork) && client.supportsFork) {
+						binding = await attachExistingSession(prev, "fork");
+						if (binding) isFresh = false;
+					} else if (!prev.mustFork && client.supportsResume) {
+						binding = await attachExistingSession(prev, "resume");
+						if (binding) isFresh = false;
 					} else {
 						prev.route?.dispose();
 						this.bindings.delete(sessionKey);
@@ -1057,7 +1117,7 @@ export class AgyAcpManager {
 				}
 			}
 
-			if (!binding) {
+			const openFreshSession = async (): Promise<AgySessionBinding> => {
 				const route = !isEphemeral && piTools.length > 0 ? this.bridge.createRoute(piTools, options?.sessionId) : undefined;
 				const mcpServers =
 					route && client.supportsHttpMcp
@@ -1079,7 +1139,7 @@ export class AgyAcpManager {
 						options?.signal,
 					);
 
-					binding = {
+					const opened: AgySessionBinding = {
 						acpSessionId: created.sessionId,
 						cwd,
 						attached: true,
@@ -1091,16 +1151,63 @@ export class AgyAcpManager {
 						route,
 						tierName: extractTierName(created._meta),
 					};
-					this.ingestConfigOptions(binding, binding.configOptions);
-					if (!isEphemeral) {
-						this.bindings.set(sessionKey, binding);
-					} else {
-						this.ephemeralSessionIds.add(binding.acpSessionId);
-						unownedEphemeral = { client, sessionId: binding.acpSessionId };
-					}
+					this.ingestConfigOptions(opened, opened.configOptions);
+					return opened;
 				} catch (err) {
 					route?.dispose();
 					throw err;
+				}
+			};
+
+			const ensureMcpPreloaded = async (
+				candidate: AgySessionBinding,
+			): Promise<{ binding: AgySessionBinding; replaced: boolean }> => {
+				if (
+					isEphemeral ||
+					!this.verifyMcpPreload ||
+					!candidate.route ||
+					!client.supportsHttpMcp ||
+					candidate.route.toolsListed ||
+					(await candidate.route.waitForToolsListed(MCP_PRELOAD_WAIT_MS, options?.signal))
+				) {
+					return { binding: candidate, replaced: false };
+				}
+				if (options?.signal?.aborted) {
+					throw new Error("Antigravity ACP request aborted");
+				}
+				candidate.route.dispose();
+				if (this.bindings.get(sessionKey) === candidate) this.bindings.delete(sessionKey);
+				await client.closeSession(candidate.acpSessionId);
+				const retried = await openFreshSession();
+				if (
+					retried.route &&
+					!(await retried.route.waitForToolsListed(MCP_PRELOAD_RETRY_WAIT_MS, options?.signal))
+				) {
+					retried.route.dispose();
+					await client.closeSession(retried.acpSessionId);
+					if (options?.signal?.aborted) {
+						throw new Error("Antigravity ACP request aborted");
+					}
+					throw new Error("Antigravity ACP did not load Pi MCP tools (tools/list never received).");
+				}
+				return { binding: retried, replaced: true };
+			};
+
+			if (!binding) {
+				const opened = await ensureMcpPreloaded(await openFreshSession());
+				binding = opened.binding;
+				if (!isEphemeral) {
+					this.bindings.set(sessionKey, binding);
+				} else {
+					this.ephemeralSessionIds.add(binding.acpSessionId);
+					unownedEphemeral = { client, sessionId: binding.acpSessionId };
+				}
+			} else {
+				const checked = await ensureMcpPreloaded(binding);
+				if (checked.replaced) {
+					binding = checked.binding;
+					this.bindings.set(sessionKey, binding);
+					isFresh = true;
 				}
 			}
 
@@ -1167,7 +1274,9 @@ export class AgyAcpManager {
 			let currentSink: ActiveTurnSink | undefined;
 			let queuedCalls: IncomingPiToolCall[] = [];
 			let batchTimer: ReturnType<typeof setTimeout> | undefined;
+			let batchFirstAt = 0;
 			let lastContextUsed: number | undefined;
+			let lastMessageId: string | undefined;
 			let latestTurnUsage: AcpPromptUsage | undefined;
 			let emittedTurnUsage: AcpPromptUsage | undefined;
 			let completedResult: AcpPromptResult | undefined;
@@ -1180,10 +1289,25 @@ export class AgyAcpManager {
 					clearTimeout(batchTimer);
 					batchTimer = undefined;
 				}
+				batchFirstAt = 0;
 				if (queuedCalls.length === 0 || !currentSink) return;
 				const batch = queuedCalls;
 				queuedCalls = [];
 				currentSink.onToolBatch(batch);
+			};
+
+			const scheduleBatchFlush = () => {
+				const now = Date.now();
+				if (batchFirstAt === 0) batchFirstAt = now;
+				const elapsed = now - batchFirstAt;
+				const remaining = Math.max(0, TOOL_BATCH_MAX_WAIT_MS - elapsed);
+				if (remaining === 0) {
+					flushBatch();
+					return;
+				}
+				if (batchTimer) clearTimeout(batchTimer);
+				batchTimer = setTimeout(flushBatch, Math.min(TOOL_BATCH_COALESCE_MS, remaining));
+				batchTimer.unref?.();
 			};
 
 			const cleanup = () => {
@@ -1193,6 +1317,7 @@ export class AgyAcpManager {
 					clearTimeout(batchTimer);
 					batchTimer = undefined;
 				}
+				batchFirstAt = 0;
 				queuedCalls = [];
 				unsubUpdates();
 				route?.setCallHandler(undefined);
@@ -1217,7 +1342,7 @@ export class AgyAcpManager {
 					} else if (completedResult) {
 						const res = completedResult;
 						completedResult = undefined;
-						sink.onPromptDone(res, lastContextUsed);
+						sink.onPromptDone(res, lastContextUsed, lastMessageId);
 					} else if (completedError) {
 						const err = completedError;
 						completedError = undefined;
@@ -1229,16 +1354,17 @@ export class AgyAcpManager {
 				},
 				consumeStepUsage: (finalUsage?: AcpPromptUsage) => {
 					const cumulative = finalUsage ?? latestTurnUsage;
+					const contextUsed = lastContextUsed ?? (cumulative ? binding?.lastContextUsed : undefined);
 					if (cumulative && (latestTurnUsage !== undefined || emittedTurnUsage !== undefined)) {
 						const delta = subtractTurnUsage(cumulative, emittedTurnUsage);
 						emittedTurnUsage = cumulative;
-						return { usage: delta, contextUsed: lastContextUsed, isPerStepDelta: true };
+						return { usage: delta, contextUsed, isPerStepDelta: true };
 					}
 					if (cumulative) {
 						emittedTurnUsage = cumulative;
-						return { usage: cumulative, contextUsed: lastContextUsed, isPerStepDelta: false };
+						return { usage: cumulative, contextUsed, isPerStepDelta: false };
 					}
-					return { usage: undefined, contextUsed: lastContextUsed, isPerStepDelta: false };
+					return { usage: undefined, contextUsed, isPerStepDelta: false };
 				},
 				cancel: (reason?: string) => {
 					cancelled = true;
@@ -1261,6 +1387,9 @@ export class AgyAcpManager {
 				const update = notification.update;
 				switch (update.sessionUpdate) {
 					case "agent_thought_chunk": {
+						if (typeof update.messageId === "string" && update.messageId.trim()) {
+							lastMessageId = update.messageId.trim();
+						}
 						const text =
 							isRecord(update.content) && typeof update.content.text === "string"
 								? update.content.text
@@ -1269,6 +1398,9 @@ export class AgyAcpManager {
 						break;
 					}
 					case "agent_message_chunk": {
+						if (typeof update.messageId === "string" && update.messageId.trim()) {
+							lastMessageId = update.messageId.trim();
+						}
 						const text =
 							isRecord(update.content) && typeof update.content.text === "string"
 								? update.content.text
@@ -1279,6 +1411,7 @@ export class AgyAcpManager {
 					case "usage_update": {
 						if (typeof update.used === "number" && Number.isFinite(update.used) && update.used > 0) {
 							lastContextUsed = update.used;
+							if (!isEphemeral && binding) binding.lastContextUsed = update.used;
 						}
 						const turnUsage = extractTurnUsage(update as Record<string, unknown>);
 						if (turnUsage) {
@@ -1318,9 +1451,8 @@ export class AgyAcpManager {
 					}
 					suspendedIds.add(call.id);
 					queuedCalls.push(call);
-					if (!batchTimer && currentSink) {
-						batchTimer = setTimeout(flushBatch, TOOL_BATCH_COALESCE_MS);
-						batchTimer.unref?.();
+					if (currentSink) {
+						scheduleBatchFlush();
 					}
 				});
 				this.activeTurns.set(sessionKey, controller);
@@ -1333,11 +1465,12 @@ export class AgyAcpManager {
 				resolveWait = r;
 			});
 
-			const commitSync = (finalMsg: AssistantMessage) => {
+			const commitSync = (finalMsg: AssistantMessage, msgId: string | undefined) => {
 				if (!isEphemeral && binding) {
 					const nextTranscript = [...visible, finalMsg];
 					binding.syncedCount = nextTranscript.length;
 					binding.prefixHash = hashPrefix(nextTranscript, nextTranscript.length);
+					binding.lastMessageId = msgId;
 					this.onBindingSaved?.({
 						piSessionId: sessionKey,
 						acpSessionId: binding.acpSessionId,
@@ -1346,6 +1479,7 @@ export class AgyAcpManager {
 						prefixHash: binding.prefixHash,
 						systemHash: binding.systemHash,
 						toolsSignature: binding.toolsSignature,
+						...(binding.lastMessageId ? { lastMessageId: binding.lastMessageId } : {}),
 					});
 				}
 			};
@@ -1354,7 +1488,8 @@ export class AgyAcpManager {
 				onThinking: appendThinking,
 				onText: appendText,
 				onToolBatch: (calls) => finishToolCalls(controller, calls),
-				onPromptDone: (res, used) => finishDone(controller, res, used, commitSync),
+				onPromptDone: (res, used, msgId) =>
+					finishDone(controller, res, used, (finalMsg) => commitSync(finalMsg, msgId)),
 				onPromptError: (err, aborted) => finishError(err, aborted),
 			});
 
@@ -1376,7 +1511,7 @@ export class AgyAcpManager {
 					// Clearing activeTurn when AGY finishes early lets Pi's returning toolResult
 					// flow cleanly into detached-result delivery on the same warm session.
 					cleanup();
-					if (currentSink) currentSink.onPromptDone(result, lastContextUsed);
+					if (currentSink) currentSink.onPromptDone(result, lastContextUsed, lastMessageId);
 					else completedResult = result;
 				})
 				.catch((err: unknown) => {

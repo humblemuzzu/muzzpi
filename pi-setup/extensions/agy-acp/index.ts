@@ -4,10 +4,12 @@ import { SUB_AGENT_TOOLS_ENV } from "../tools/lib/sub-agent-prompt";
 import {
 	AGY_API_ID,
 	AGY_PROVIDER_ID,
+	GEMINI_COMPACT_CEILING,
 	SEED_MODELS,
 	fetchAgyModels,
 	toProviderModels,
 } from "./models";
+import { AGY_AUTO_COMPACT_OVERRIDE } from "./process";
 import { AgyQuotaTracker, formatQuotaHudLabel, formatQuotaReport } from "./quota";
 import { AgyAcpManager, type PersistedAgyBinding } from "./session";
 
@@ -22,6 +24,32 @@ const WORDS: Word[] = [
 	{ name: "models", description: "refresh AGY model list from `agy models`" },
 	{ name: "reset", description: "drop the current AGY ACP session binding" },
 ];
+
+export function hasDivergedAcpSession(
+	allEntries: ReadonlyArray<{ id?: string; type?: string; customType?: string; data?: unknown }>,
+	targetEntryId: string | undefined,
+	acpSessionId: string,
+	syncedCount: number,
+	lastMessageId: string | undefined,
+): boolean {
+	for (const entry of allEntries) {
+		if (entry.type !== "custom" || entry.customType !== BINDING_ENTRY_TYPE) continue;
+		if (targetEntryId && entry.id === targetEntryId) continue;
+		const other = entry.data as Partial<PersistedAgyBinding> | undefined;
+		if (!other || other.acpSessionId !== acpSessionId) continue;
+		if (typeof other.syncedCount === "number" && other.syncedCount > syncedCount) return true;
+		if (
+			typeof other.syncedCount === "number" &&
+			other.syncedCount === syncedCount &&
+			lastMessageId &&
+			other.lastMessageId &&
+			other.lastMessageId !== lastMessageId
+		) {
+			return true;
+		}
+	}
+	return false;
+}
 
 function isAgyModel(ctx: ExtensionContext | undefined): boolean {
 	return ctx?.model?.provider === AGY_PROVIDER_ID;
@@ -49,16 +77,22 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	const restoreBranchBinding = (ctx: ExtensionContext): void => {
+	const restoreBranchBinding = (ctx: ExtensionContext, options?: { forceFork?: boolean }): void => {
 		const sessionId = ctx.sessionManager.getSessionId();
-		const entries = ctx.sessionManager.getBranch();
-		for (let i = entries.length - 1; i >= 0; i--) {
-			const entry = entries[i] as { type?: string; customType?: string; data?: unknown };
+		const branchEntries = ctx.sessionManager.getBranch();
+		const allEntries = ctx.sessionManager.getEntries() as Array<{
+			id?: string;
+			type?: string;
+			customType?: string;
+			data?: unknown;
+		}>;
+		for (let i = branchEntries.length - 1; i >= 0; i--) {
+			const entry = branchEntries[i] as { id?: string; type?: string; customType?: string; data?: unknown };
 			if (entry.type !== "custom" || entry.customType !== BINDING_ENTRY_TYPE) continue;
 			const data = entry.data as Partial<PersistedAgyBinding> | undefined;
 			if (
 				data &&
-				data.piSessionId === sessionId &&
+				typeof data.piSessionId === "string" &&
 				typeof data.acpSessionId === "string" &&
 				typeof data.cwd === "string" &&
 				typeof data.syncedCount === "number" &&
@@ -66,7 +100,29 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 				typeof data.systemHash === "string" &&
 				typeof data.toolsSignature === "string"
 			) {
-				manager.restoreBinding(data as PersistedAgyBinding);
+				const sameSession = data.piSessionId === sessionId;
+				const diverged = hasDivergedAcpSession(
+					allEntries,
+					entry.id,
+					data.acpSessionId,
+					data.syncedCount,
+					data.lastMessageId,
+				);
+				const mustFork = options?.forceFork === true || !sameSession || diverged;
+				if (!mustFork) {
+					manager.restoreBinding(data as PersistedAgyBinding);
+				} else if (typeof data.lastMessageId === "string" && data.lastMessageId.trim()) {
+					manager.restoreBinding(data as PersistedAgyBinding, {
+						mustFork: true,
+						targetSessionId: sessionId,
+					});
+				} else if (!diverged) {
+					manager.restoreBinding(data as PersistedAgyBinding, {
+						mustFork: true,
+						allowEndFork: true,
+						targetSessionId: sessionId,
+					});
+				}
 			}
 			break;
 		}
@@ -91,8 +147,18 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 		lastInUse = true;
 		const snap = quota.snapshot;
 		if (!snap) return;
-		const formatted = formatQuotaHudLabel(snap);
-		if (!formatted) return;
+		const formatted = formatQuotaHudLabel(snap, Date.now(), ctxRef.model?.id);
+		if (!formatted) {
+			if (lastLabelText !== null) {
+				lastLabelText = null;
+				try {
+					pi.events.emit("editor:remove-label", { key: LABEL_KEY });
+				} catch {
+					alive = false;
+				}
+			}
+			return;
+		}
 		if (!force && formatted.text === lastLabelText) return;
 		lastLabelText = formatted.text;
 
@@ -155,7 +221,7 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 	};
 
 	let syncedCatalogPrices = false;
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		alive = true;
 		ctxRef = ctx;
 		manager.setUiContext(ctx);
@@ -163,7 +229,7 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 			syncedCatalogPrices = true;
 			registerModels(toProviderModels(SEED_MODELS, catalogLookup(ctx)));
 		}
-		restoreBranchBinding(ctx);
+		restoreBranchBinding(ctx, { forceFork: event.reason === "fork" });
 		paintHud(true);
 		scheduleWarmAndQuota(ctx, PREWARM_DELAY_MS);
 	});
@@ -182,6 +248,7 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 
 	pi.on("session_tree", async (_event, ctx) => {
 		await manager.resetSession(ctx.sessionManager.getSessionId());
+		restoreBranchBinding(ctx, { forceFork: true });
 	});
 
 	pi.on("session_compact", async (_event, ctx) => {
@@ -265,7 +332,7 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 				`   model      : ${snap.currentModel ? `${snap.currentModel}${snap.currentThought ? ` (${snap.currentThought})` : ""}` : "not selected yet"}`,
 				`   tier       : ${snap.tierName ?? "unknown"}`,
 				`   pi tools   : ${snap.bridgedTools} bridged over loopback MCP`,
-				"   compaction : 75% ceiling (786.4k on Gemini 1M)",
+				`   compaction : ${Math.round(GEMINI_COMPACT_CEILING / 1000)}k ceiling (override ${AGY_AUTO_COMPACT_OVERRIDE})`,
 			];
 			const q = await quota.fetch({ force: false });
 			if (q) {

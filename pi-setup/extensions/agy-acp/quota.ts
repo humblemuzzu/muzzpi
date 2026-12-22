@@ -23,6 +23,13 @@ export interface AgyQuotaSnapshot {
 	groups: AgyQuotaGroup[];
 	gemini5h?: AgyQuotaBucket;
 	geminiWeekly?: AgyQuotaBucket;
+	thirdParty5h?: AgyQuotaBucket;
+	thirdPartyWeekly?: AgyQuotaBucket;
+}
+
+export function isThirdPartyAgyModel(modelId: string | undefined): boolean {
+	if (!modelId) return false;
+	return /^(?:claude|gpt|o[134])[-_]/i.test(modelId);
 }
 
 export function parseAgyUsageJson(raw: string, now = Date.now()): AgyQuotaSnapshot | undefined {
@@ -42,6 +49,8 @@ export function parseAgyUsageJson(raw: string, now = Date.now()): AgyQuotaSnapsh
 	const groups: AgyQuotaGroup[] = [];
 	let gemini5h: AgyQuotaBucket | undefined;
 	let geminiWeekly: AgyQuotaBucket | undefined;
+	let thirdParty5h: AgyQuotaBucket | undefined;
+	let thirdPartyWeekly: AgyQuotaBucket | undefined;
 
 	for (const entry of rawGroups) {
 		if (!isRecord(entry) || typeof entry.name !== "string") continue;
@@ -70,6 +79,10 @@ export function parseAgyUsageJson(raw: string, now = Date.now()): AgyQuotaSnapsh
 				gemini5h = bucket;
 			} else if (id === "gemini-weekly" || (/gemini/i.test(entry.name) && win === "weekly")) {
 				geminiWeekly = bucket;
+			} else if (id === "3p-5h" || (/claude|gpt|3p/i.test(entry.name) && win === "5h")) {
+				thirdParty5h = bucket;
+			} else if (id === "3p-weekly" || (/claude|gpt|3p/i.test(entry.name) && win === "weekly")) {
+				thirdPartyWeekly = bucket;
 			}
 		}
 		if (buckets.length > 0) {
@@ -78,7 +91,7 @@ export function parseAgyUsageJson(raw: string, now = Date.now()): AgyQuotaSnapsh
 	}
 
 	if (groups.length === 0) return undefined;
-	return { fetchedAt: now, groups, gemini5h, geminiWeekly };
+	return { fetchedAt: now, groups, gemini5h, geminiWeekly, thirdParty5h, thirdPartyWeekly };
 }
 
 export function formatResetCountdown(resetTime: string | undefined, now = Date.now()): string {
@@ -94,33 +107,39 @@ export function formatResetCountdown(resetTime: string | undefined, now = Date.n
 	return `${mins}m`;
 }
 
-export function formatQuotaHudLabel(snapshot: AgyQuotaSnapshot, now = Date.now()): {
+export function formatQuotaHudLabel(
+	snapshot: AgyQuotaSnapshot,
+	now = Date.now(),
+	modelId?: string,
+): {
 	text: string;
 	alert?: "warning" | "error";
 } | undefined {
+	const use3p = isThirdPartyAgyModel(modelId);
+	const bucket5h = use3p ? snapshot.thirdParty5h : snapshot.gemini5h;
+	const bucketWeekly = use3p ? snapshot.thirdPartyWeekly : snapshot.geminiWeekly;
 	const parts: string[] = [];
 	let lowest = 1;
-	if (snapshot.gemini5h) {
-		const pct = Math.round(snapshot.gemini5h.remainingFraction * 100);
-		lowest = Math.min(lowest, snapshot.gemini5h.remainingFraction);
+	if (bucket5h) {
+		const pct = Math.round(bucket5h.remainingFraction * 100);
+		lowest = Math.min(lowest, bucket5h.remainingFraction);
 		const countdown =
-			snapshot.gemini5h.remainingFraction <= 0.2
-				? formatResetCountdown(snapshot.gemini5h.resetTime, now)
-				: "";
+			bucket5h.remainingFraction <= 0.2 ? formatResetCountdown(bucket5h.resetTime, now) : "";
 		parts.push(countdown ? `5h ${pct}% (${countdown})` : `5h ${pct}%`);
 	}
-	if (snapshot.geminiWeekly) {
-		const pct = Math.round(snapshot.geminiWeekly.remainingFraction * 100);
-		lowest = Math.min(lowest, snapshot.geminiWeekly.remainingFraction);
+	if (bucketWeekly) {
+		const pct = Math.round(bucketWeekly.remainingFraction * 100);
+		lowest = Math.min(lowest, bucketWeekly.remainingFraction);
 		const countdown =
-			snapshot.geminiWeekly.remainingFraction <= 0.2
-				? formatResetCountdown(snapshot.geminiWeekly.resetTime, now)
+			bucketWeekly.remainingFraction <= 0.2
+				? formatResetCountdown(bucketWeekly.resetTime, now)
 				: "";
 		parts.push(countdown ? `wk ${pct}% (${countdown})` : `wk ${pct}%`);
 	}
 	if (parts.length === 0) return undefined;
 	const alert = lowest <= 0.05 ? "error" : lowest <= 0.2 ? "warning" : undefined;
-	return { text: `agy ${parts.join(" · ")}`, alert };
+	const prefix = use3p ? "agy 3p" : "agy";
+	return { text: `${prefix} ${parts.join(" · ")}`, alert };
 }
 
 export function formatQuotaReport(snapshot: AgyQuotaSnapshot, now = Date.now()): string {

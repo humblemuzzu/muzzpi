@@ -5,10 +5,14 @@ import { resolveAgyBinary, runAgyCommand } from "./process";
 export const AGY_PROVIDER_ID = "antigravity";
 export const AGY_API_ID = "antigravity-acp";
 
-// Gemini's 1M context window compacts at AGY's hard 75% ceiling (786,432 tokens).
+// Reserve 65,536 tokens (Gemini's full max output) so Gemini 1M runs up to 983,040 tokens.
 export const GEMINI_CONTEXT_WINDOW = 1_048_576;
-export const GEMINI_COMPACT_CEILING = 786_432;
-export const GEMINI_COMPACT_RESERVE_TOKENS = GEMINI_CONTEXT_WINDOW - GEMINI_COMPACT_CEILING;
+export const GEMINI_COMPACT_RESERVE_TOKENS = 65_536;
+export const GEMINI_COMPACT_CEILING = GEMINI_CONTEXT_WINDOW - GEMINI_COMPACT_RESERVE_TOKENS;
+export const CLAUDE_CONTEXT_WINDOW = 1_000_000;
+export const CLAUDE_MAX_TOKENS = 128_000;
+export const CLAUDE_COMPACT_RESERVE_TOKENS = 65_536;
+export const CLAUDE_COMPACT_CEILING = CLAUDE_CONTEXT_WINDOW - CLAUDE_COMPACT_RESERVE_TOKENS;
 
 const EFFORT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type AgyEffort = (typeof EFFORT_LEVELS)[number];
@@ -16,7 +20,7 @@ export type AgyEffort = (typeof EFFORT_LEVELS)[number];
 const ZERO_COST: ModelCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
 // Upstream earendil-works/pi official API-equivalent rates ($/1M tokens, from google.json & anthropic.json).
-// Models with no published API rate (e.g. gemini-helium) stay at ZERO_COST unless found in Pi's live catalog.
+// Used until Pi's live catalog lookup runs on session_start (or for models absent from the catalog).
 const CATALOG_COST_FALLBACKS: Record<string, ModelCost> = {
 	"gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 },
 	"gemini-4-carbon": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0 },
@@ -33,13 +37,24 @@ const CATALOG_COST_FALLBACKS: Record<string, ModelCost> = {
 	} as ModelCost,
 	"gemini-pro-orchestrator-neon": { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 },
 	"gemini-pro-orchestrator": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0 },
+	"claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+	"claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
 };
 
 // Matches upstream earendil-works/pi google-ai-ultra.ts inputLimits (100 MB request, 3,600 images).
+// Note: agy 1.6.2 enforces a 64 MiB encoded-media cap per Gemini request on personal accounts.
 export const GEMINI_INPUT_LIMITS = {
 	maxRequestBytes: 100 * 1024 * 1024,
 	images: {
 		maxPerRequest: 3600,
+		resize: { maxWidth: 2000, maxHeight: 2000, maxBytes: 4_718_592, jpegQuality: 80 },
+	},
+};
+
+export const CLAUDE_INPUT_LIMITS = {
+	maxRequestBytes: 32 * 1024 * 1024,
+	images: {
+		maxPerRequest: 600,
 		resize: { maxWidth: 2000, maxHeight: 2000, maxBytes: 4_718_592, jpegQuality: 80 },
 	},
 };
@@ -116,11 +131,25 @@ export const SEED_MODELS: readonly DiscoveredModel[] = [
 		contextWindow: GEMINI_CONTEXT_WINDOW,
 		maxTokens: 65_536,
 	},
+	{
+		id: "claude-opus-5-5",
+		name: "Claude Opus 5.5",
+		efforts: ["low", "medium", "high"],
+		contextWindow: CLAUDE_CONTEXT_WINDOW,
+		maxTokens: CLAUDE_MAX_TOKENS,
+	},
+	{
+		id: "claude-sonnet-5-5",
+		name: "Claude Sonnet 5.5",
+		efforts: ["low", "medium", "high"],
+		contextWindow: CLAUDE_CONTEXT_WINDOW,
+		maxTokens: CLAUDE_MAX_TOKENS,
+	},
 ];
 
 function guessLimits(modelId: string): { contextWindow: number; maxTokens: number } {
 	if (modelId.startsWith("claude-")) {
-		return { contextWindow: 1_000_000, maxTokens: 128_000 };
+		return { contextWindow: CLAUDE_CONTEXT_WINDOW, maxTokens: CLAUDE_MAX_TOKENS };
 	}
 	return { contextWindow: GEMINI_CONTEXT_WINDOW, maxTokens: 65_536 };
 }
@@ -171,7 +200,7 @@ export function toProviderModels(
 		const thinkingLevelMap = buildThinkingLevelMap(m.efforts);
 		const isClaude = m.id.startsWith("claude-");
 		const inputLimits = isClaude
-			? lookup?.("anthropic", m.id)?.inputLimits
+			? (lookup?.("anthropic", m.id)?.inputLimits ?? CLAUDE_INPUT_LIMITS)
 			: GEMINI_INPUT_LIMITS;
 		return {
 			id: m.id,

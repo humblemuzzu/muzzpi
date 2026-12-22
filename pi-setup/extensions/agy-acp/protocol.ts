@@ -30,6 +30,9 @@ export interface AcpInitializeResult {
 		mcpCapabilities?: {
 			http?: boolean;
 		};
+		auth?: {
+			logout?: Record<string, unknown>;
+		};
 		_meta?: {
 			antigravity?: {
 				tier?: boolean;
@@ -104,12 +107,19 @@ export interface AcpSessionOpenParams {
 			systemPrompt?: { append: string };
 			eagerMcpServers?: string[];
 		};
+		jetbrains?: {
+			air?: {
+				fork?: { messageId: string };
+			};
+		};
 	};
 }
 
 export interface AcpSessionResumeParams extends AcpSessionOpenParams {
 	sessionId: string;
 }
+
+export type AcpSessionForkParams = AcpSessionResumeParams;
 
 export type AcpPromptBlock =
 	| { type: "text"; text: string }

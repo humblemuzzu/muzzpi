@@ -54,6 +54,7 @@ const READ_ONLY_PI_TOOLS = new Set([
 	"agents",
 	"get_goal",
 	"ask",
+	"screenshot",
 	"read_github",
 	"search_github",
 	"list_directory_github",
@@ -93,6 +94,8 @@ interface TrackedCall {
 export interface McpBridgeRoute {
 	readonly id: string;
 	readonly tools: readonly Tool[];
+	readonly toolsListed: boolean;
+	waitForToolsListed(timeoutMs: number, signal?: AbortSignal): Promise<boolean>;
 	setTools(tools: readonly Tool[]): void;
 	setCallHandler(handler: PiToolCallHandler | undefined): void;
 	resolveCall(callId: string, result: McpToolResult): boolean;
@@ -154,6 +157,8 @@ class BridgeRouteImpl implements McpBridgeRoute {
 	private callHandler?: PiToolCallHandler;
 	private readonly calls = new Map<string, TrackedCall>();
 	private disposed = false;
+	private listed = false;
+	private listedWaiters: Array<(ok: boolean) => void> = [];
 
 	constructor(
 		private readonly bridge: PiMcpBridge,
@@ -168,6 +173,53 @@ class BridgeRouteImpl implements McpBridgeRoute {
 
 	get tools(): readonly Tool[] {
 		return this.toolsList;
+	}
+
+	get toolsListed(): boolean {
+		return this.listed;
+	}
+
+	markToolsListed(): void {
+		if (this.listed) return;
+		this.listed = true;
+		for (const wake of this.listedWaiters.splice(0)) wake(true);
+	}
+
+	waitForToolsListed(timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+		if (this.listed) return Promise.resolve(true);
+		if (this.disposed || timeoutMs <= 0 || signal?.aborted) return Promise.resolve(false);
+		return new Promise((resolve) => {
+			let settled = false;
+			const cleanup = () => {
+				clearTimeout(timer);
+				signal?.removeEventListener("abort", onAbort);
+			};
+			const wake = (ok: boolean) => {
+				if (settled) return;
+				settled = true;
+				cleanup();
+				resolve(ok);
+			};
+			const onAbort = () => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				const idx = this.listedWaiters.indexOf(wake);
+				if (idx >= 0) this.listedWaiters.splice(idx, 1);
+				resolve(false);
+			};
+			const timer = setTimeout(() => {
+				if (settled) return;
+				settled = true;
+				signal?.removeEventListener("abort", onAbort);
+				const idx = this.listedWaiters.indexOf(wake);
+				if (idx >= 0) this.listedWaiters.splice(idx, 1);
+				resolve(this.listed);
+			}, timeoutMs);
+			timer.unref?.();
+			signal?.addEventListener("abort", onAbort, { once: true });
+			this.listedWaiters.push(wake);
+		});
 	}
 
 	setTools(tools: readonly Tool[]): void {
@@ -233,6 +285,7 @@ class BridgeRouteImpl implements McpBridgeRoute {
 		if (this.disposed) return;
 		this.disposed = true;
 		this.callHandler = undefined;
+		for (const wake of this.listedWaiters.splice(0)) wake(false);
 		this.failAllPending("Pi MCP route closed");
 		this.bridge.unregisterRoute(this.id);
 	}
@@ -572,7 +625,9 @@ export class PiMcpBridge {
 		}
 
 		if (method === "tools/list") {
-			sendJson({ jsonrpc: "2.0", id, result: { tools: route.buildToolsList() } });
+			const tools = route.buildToolsList();
+			sendJson({ jsonrpc: "2.0", id, result: { tools } });
+			route.markToolsListed();
 			return;
 		}
 

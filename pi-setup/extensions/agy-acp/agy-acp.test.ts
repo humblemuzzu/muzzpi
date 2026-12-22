@@ -5,10 +5,16 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PassThrough } from "node:stream";
 import { normalizeContext, type AssistantMessage, type Model, type Tool } from "@earendil-works/pi-ai";
+import { hasDivergedAcpSession } from "./index";
 import { ALWAYS_LOAD_PI_TOOLS, MCP_BRIDGE_NAME, POLL_TOOL_NAME, PiMcpBridge } from "./mcp-bridge";
 import {
 	AGY_API_ID,
 	AGY_PROVIDER_ID,
+	CLAUDE_COMPACT_CEILING,
+	CLAUDE_COMPACT_RESERVE_TOKENS,
+	CLAUDE_CONTEXT_WINDOW,
+	CLAUDE_INPUT_LIMITS,
+	CLAUDE_MAX_TOKENS,
 	GEMINI_COMPACT_CEILING,
 	GEMINI_COMPACT_RESERVE_TOKENS,
 	GEMINI_CONTEXT_WINDOW,
@@ -72,16 +78,24 @@ const SAMPLE_TOOLS: Tool[] = [
 ];
 
 describe("protocol & models", () => {
-	test("compaction constants match AGY 75% ceiling (786,432)", () => {
+	test("compaction constants match 65,536 reserve (Gemini 983,040 / Claude 934,464)", () => {
 		expect(GEMINI_CONTEXT_WINDOW).toBe(1_048_576);
-		expect(GEMINI_COMPACT_CEILING).toBe(786_432);
-		expect(GEMINI_COMPACT_RESERVE_TOKENS).toBe(262_144);
-		expect(AGY_AUTO_COMPACT_OVERRIDE).toBe("75%");
+		expect(GEMINI_COMPACT_RESERVE_TOKENS).toBe(65_536);
+		expect(GEMINI_COMPACT_CEILING).toBe(983_040);
+		expect(CLAUDE_CONTEXT_WINDOW).toBe(1_000_000);
+		expect(CLAUDE_MAX_TOKENS).toBe(128_000);
+		expect(CLAUDE_COMPACT_RESERVE_TOKENS).toBe(65_536);
+		expect(CLAUDE_COMPACT_CEILING).toBe(934_464);
+		expect(AGY_AUTO_COMPACT_OVERRIDE).toBe("983040");
+
+		const models = toProviderModels(SEED_MODELS);
+		const sonnet = models.find((m) => m.id === "claude-sonnet-5-5") as any;
+		expect(sonnet?.inputLimits).toEqual(CLAUDE_INPUT_LIMITS);
 	});
 
-	test("buildAgyChildEnv sets 75% auto-compact default, telemetry/TUI flags off, and loopback NO_PROXY", () => {
+	test("buildAgyChildEnv sets 983040 auto-compact default, telemetry/TUI flags off, and loopback NO_PROXY", () => {
 		const env = buildAgyChildEnv({ PATH: "/usr/bin" });
-		expect(env.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("75%");
+		expect(env.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("983040");
 		expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
 		expect(env.ANTIGRAVITY_SENTRY_SAMPLE_RATE).toBe("0");
 		expect(env.CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS).toBe("1");
@@ -221,7 +235,7 @@ describe("prompt & policy_guardian scrubbing", () => {
 });
 
 describe("quota parsing & HUD labels", () => {
-	test("parses agy usage --json and formats alert thresholds", () => {
+	test("parses agy usage --json and formats alert thresholds for Gemini and 3p models", () => {
 		const raw = JSON.stringify({
 			command: {
 				name: "usage",
@@ -247,6 +261,24 @@ describe("quota parsing & HUD labels", () => {
 							],
 						},
 						{
+							name: "Claude and GPT models",
+							buckets: [
+								{
+									id: "3p-weekly",
+									name: "Weekly Limit Remaining",
+									window: "weekly",
+									remaining_fraction: 0.62,
+								},
+								{
+									id: "3p-5h",
+									name: "Five Hour Limit Remaining",
+									window: "5h",
+									remaining_fraction: 0.04,
+									reset_time: "2026-12-18T07:20:05Z",
+								},
+							],
+						},
+						{
 							name: "Disabled Group",
 							buckets: [{ id: "x", name: "X", window: "weekly", remaining_fraction: 0, disabled: true }],
 						},
@@ -257,12 +289,17 @@ describe("quota parsing & HUD labels", () => {
 		const now = Date.parse("2026-12-18T05:00:00Z");
 		const snap = parseAgyUsageJson(raw, now);
 		expect(snap).toBeDefined();
-		expect(snap!.groups).toHaveLength(1);
-		const label = formatQuotaHudLabel(snap!, now);
+		expect(snap!.groups).toHaveLength(2);
+		const label = formatQuotaHudLabel(snap!, now, "gemini-helium");
 		expect(label?.alert).toBe("warning");
-		expect(label?.text).toContain("5h 87%");
+		expect(label?.text).toContain("agy 5h 87%");
 		expect(label?.text).toContain("wk 18%");
+		const claudeLabel = formatQuotaHudLabel(snap!, now, "claude-opus-5-5");
+		expect(claudeLabel?.alert).toBe("error");
+		expect(claudeLabel?.text).toContain("agy 3p 5h 4%");
+		expect(claudeLabel?.text).toContain("wk 62%");
 		expect(formatQuotaReport(snap!, now)).toContain("Gemini Models");
+		expect(formatQuotaReport(snap!, now)).toContain("Claude and GPT models");
 	});
 });
 
@@ -477,6 +514,13 @@ rl.on("line", async (line) => {
   if (method === "session/new") {
     mcpServer = (params.mcpServers || [])[0] || null;
     lastSystemAppend = params._meta?.antigravity?.systemPrompt?.append || null;
+    if (mcpServer) {
+      await fetch(mcpServer.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: mcpServer.headers[0].value },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }).catch(() => {});
+    }
     send({
       jsonrpc: "2.0",
       id,
@@ -493,6 +537,13 @@ rl.on("line", async (line) => {
   }
   if (method === "session/resume") {
     mcpServer = (params.mcpServers || [])[0] || null;
+    if (mcpServer) {
+      await fetch(mcpServer.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: mcpServer.headers[0].value },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }).catch(() => {});
+    }
     send({ jsonrpc: "2.0", id, result: { sessionId: params.sessionId } });
     return;
   }
@@ -960,7 +1011,16 @@ rl.on("line", async (line) => {
   if (msg.method === "session/new") {
     const sid = "s-" + seq++;
     const mcp = msg.params?.mcpServers?.[0];
-    if (mcp) mcpBySession.set(sid, mcp);
+    if (mcp) {
+      mcpBySession.set(sid, mcp);
+      const headers = { "content-type": "application/json" };
+      for (const h of mcp.headers || []) headers[h.name] = h.value;
+      await fetch(mcp.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }).catch(() => {});
+    }
     send({
       jsonrpc: "2.0",
       id: msg.id,
@@ -1080,7 +1140,7 @@ import readline from "node:readline";
 const rl = readline.createInterface({ input: process.stdin });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 
-rl.on("line", (line) => {
+rl.on("line", async (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
   if (msg.method === "initialize") {
@@ -1089,10 +1149,10 @@ rl.on("line", (line) => {
       id: msg.id,
       result: {
         protocolVersion: 1,
-        agentInfo: { name: "fake-agy", version: "1.6.0" },
+        agentInfo: { name: "fake-agy", version: "1.6.2" },
         agentCapabilities: {
           mcpCapabilities: { http: true },
-          sessionCapabilities: { resume: {} },
+          sessionCapabilities: { resume: {}, fork: {} },
           _meta: { antigravity: { systemPrompt: { append: true } } },
         },
       },
@@ -1100,6 +1160,16 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "session/new") {
+    const mcp = msg.params?.mcpServers?.[0];
+    if (mcp) {
+      const headers = { "content-type": "application/json" };
+      for (const h of mcp.headers || []) headers[h.name] = h.value;
+      await fetch(mcp.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }).catch(() => {});
+    }
     send({
       jsonrpc: "2.0",
       id: msg.id,
@@ -1111,7 +1181,17 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "session/resume") {
+    const mcp = msg.params?.mcpServers?.[0];
     const hasMcp = Array.isArray(msg.params?.mcpServers) && msg.params.mcpServers.length === 1;
+    if (mcp) {
+      const headers = { "content-type": "application/json" };
+      for (const h of mcp.headers || []) headers[h.name] = h.value;
+      await fetch(mcp.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }).catch(() => {});
+    }
     send({
       jsonrpc: "2.0",
       id: msg.id,
@@ -1124,6 +1204,28 @@ rl.on("line", (line) => {
       jsonrpc: "2.0",
       method: "session/update",
       params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "resumed_mcp=" + hasMcp } } },
+    });
+    return;
+  }
+  if (msg.method === "session/fork") {
+    const mcp = msg.params?.mcpServers?.[0];
+    if (mcp) {
+      const headers = { "content-type": "application/json" };
+      for (const h of mcp.headers || []) headers[h.name] = h.value;
+      await fetch(mcp.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }).catch(() => {});
+    }
+    const forkMid = msg.params?._meta?.jetbrains?.air?.fork?.messageId || "none";
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: "forked-from-" + forkMid,
+        configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] }],
+      },
     });
     return;
   }
@@ -1211,5 +1313,585 @@ rl.on("line", (line) => {
 		expect(ALWAYS_LOAD_PI_TOOLS.has("review_code")).toBe(true);
 		expect(ALWAYS_LOAD_PI_TOOLS.has("undo_edit")).toBe(false);
 		expect(ALWAYS_LOAD_PI_TOOLS.has("read_session")).toBe(false);
+	});
+
+	test("Claude Opus 5.5 and Sonnet 5.5 are seeded with exact limits, efforts, and API-equivalent pricing", () => {
+		const opus = SEED_MODELS.find((m) => m.id === "claude-opus-5-5");
+		const sonnet = SEED_MODELS.find((m) => m.id === "claude-sonnet-5-5");
+		expect(opus?.efforts).toEqual(["low", "medium", "high"]);
+		expect(opus?.contextWindow).toBe(1_000_000);
+		expect(opus?.maxTokens).toBe(128_000);
+		expect(sonnet?.efforts).toEqual(["low", "medium", "high"]);
+		expect(resolveModelCost("claude-opus-5-5")).toEqual({ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 });
+		expect(resolveModelCost("claude-sonnet-5-5")).toEqual({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 });
+		expect(buildThinkingLevelMap(["low", "medium", "high"])?.xhigh).toBeNull();
+	});
+
+	test("subtractTurnUsage resets cleanly on counter drop instead of clamping to zero", () => {
+		const prev = { inputTokens: 80_000, outputTokens: 1_200, cachedReadTokens: 200_000, cachedWriteTokens: 0, totalTokens: 281_200 };
+		const afterCompact = { inputTokens: 18_000, outputTokens: 150, cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 18_150 };
+		expect(subtractTurnUsage(afterCompact, prev)).toEqual(afterCompact);
+	});
+
+	test("per-turn session/fork sends _meta.jetbrains.air.fork.messageId and captures step messageId", async () => {
+		tmpDir = mkdtempSync(join(tmpdir(), "agy-acp-fork-"));
+		const fakeAgent = join(tmpDir, "fake-fork.mjs");
+		writeFileSync(
+			fakeAgent,
+			`
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: "fake-agy", version: "1.6.2" },
+        agentCapabilities: {
+          mcpCapabilities: { http: true },
+          sessionCapabilities: { resume: {}, fork: {} },
+          auth: { logout: {} },
+          _meta: { antigravity: { systemPrompt: { append: true } } },
+        },
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/new" || msg.method === "session/fork") {
+    const mcp = msg.params?.mcpServers?.[0];
+    if (mcp) {
+      const headers = { "content-type": "application/json" };
+      for (const h of mcp.headers || []) headers[h.name] = h.value;
+      await fetch(mcp.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }).catch(() => {});
+    }
+    const sid = msg.method === "session/fork"
+      ? "forked-" + (msg.params?._meta?.jetbrains?.air?.fork?.messageId || "none")
+      : "parent-acp-1";
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: sid,
+        configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] }],
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/close") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", messageId: "step-42", content: { type: "text", text: "sid=" + sid } } } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+		);
+		let savedRecord: any;
+		const m1 = new AgyAcpManager({
+			clientFactory: (opts) => new AcpClient({ ...opts, binary: process.execPath, args: [fakeAgent] }),
+			onBindingSaved: (rec) => {
+				savedRecord = rec;
+			},
+		});
+		const turn1 = await m1
+			.streamSimple(
+				TEST_MODEL,
+				normalizeContext({ systemPrompt: "Sys", tools: SAMPLE_TOOLS, messages: [{ role: "user", content: "Turn 1", timestamp: 1 }] }),
+				{ sessionId: "pi-parent-1" },
+			)
+			.result();
+		expect(savedRecord?.lastMessageId).toBe("step-42");
+		await m1.shutdown();
+
+		manager = new AgyAcpManager({
+			clientFactory: (opts) => new AcpClient({ ...opts, binary: process.execPath, args: [fakeAgent] }),
+		});
+		manager.restoreBinding(savedRecord, { mustFork: true, targetSessionId: "pi-child-1" });
+		const turn2 = await manager
+			.streamSimple(
+				TEST_MODEL,
+				normalizeContext({
+					systemPrompt: "Sys",
+					tools: SAMPLE_TOOLS,
+					messages: [{ role: "user", content: "Turn 1", timestamp: 1 }, turn1, { role: "user", content: "Branch Q", timestamp: 2 }],
+				}),
+				{ sessionId: "pi-child-1" },
+			)
+			.result();
+		expect((turn2.content.find((b) => b.type === "text") as any).text).toBe("sid=forked-step-42");
+	});
+
+	test("MCP preload gate retries once when tools/list is missed and fails cleanly if it never fires", async () => {
+		tmpDir = mkdtempSync(join(tmpdir(), "agy-acp-preload-"));
+		const retryAgent = join(tmpDir, "fake-preload-retry.mjs");
+		writeFileSync(
+			retryAgent,
+			`
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let calls = 0;
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    calls += 1;
+    const mcp = msg.params?.mcpServers?.[0];
+    if (calls >= 2 && mcp) {
+      await fetch(mcp.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", Authorization: mcp.headers[0].value },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }).catch(() => {});
+    }
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-" + calls, configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] }] } });
+    return;
+  }
+  if (msg.method === "session/close") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok-" + msg.params.sessionId } } } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+		);
+		manager = new AgyAcpManager({
+			clientFactory: (opts) => new AcpClient({ ...opts, binary: process.execPath, args: [retryAgent] }),
+		});
+		const res = await manager
+			.streamSimple(
+				TEST_MODEL,
+				normalizeContext({ systemPrompt: "Sys", tools: SAMPLE_TOOLS, messages: [{ role: "user", content: "Hi", timestamp: 1 }] }),
+				{ sessionId: "preload-1" },
+			)
+			.result();
+		expect(res.stopReason).toBe("stop");
+		expect((res.content.find((b) => b.type === "text") as any).text).toBe("ok-s-2");
+		await manager.shutdown();
+
+		const neverAgent = join(tmpDir, "fake-preload-never.mjs");
+		writeFileSync(
+			neverAgent,
+			`
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let calls = 0;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    calls += 1;
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "n-" + calls, configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] }] } });
+    return;
+  }
+  if (msg.method === "session/close") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
+});
+`,
+		);
+		manager = new AgyAcpManager({
+			clientFactory: (opts) => new AcpClient({ ...opts, binary: process.execPath, args: [neverAgent] }),
+		});
+		const failed = await manager
+			.streamSimple(
+				TEST_MODEL,
+				normalizeContext({ systemPrompt: "Sys", tools: SAMPLE_TOOLS, messages: [{ role: "user", content: "Hi", timestamp: 1 }] }),
+				{ sessionId: "preload-never" },
+			)
+			.result();
+		expect(failed.stopReason).toBe("error");
+		expect(failed.errorMessage).toContain("tools/list never received");
+	});
+
+	test("sliding batching coalesces parallel tool calls arriving 5 ms apart into one toolUse turn", async () => {
+		tmpDir = mkdtempSync(join(tmpdir(), "agy-acp-batch-"));
+		const batchAgent = join(tmpDir, "fake-batch.mjs");
+		writeFileSync(
+			batchAgent,
+			`
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let mcp = null;
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    mcp = msg.params?.mcpServers?.[0];
+    if (mcp) {
+      await fetch(mcp.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", Authorization: mcp.headers[0].value },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }).catch(() => {});
+    }
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "batch-1", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] }] } });
+    return;
+  }
+  if (msg.method === "session/close") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const reqs = [];
+    for (let i = 0; i < 4; i++) {
+      reqs.push(fetch(mcp.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", Authorization: mcp.headers[0].value },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 10 + i, method: "tools/call", params: { name: "read", arguments: { path: "f" + i + ".ts" } } }),
+      }));
+      if (i < 3) await new Promise((r) => setTimeout(r, 4));
+    }
+    await Promise.all(reqs);
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+		);
+		manager = new AgyAcpManager({
+			clientFactory: (opts) => new AcpClient({ ...opts, binary: process.execPath, args: [batchAgent] }),
+		});
+		const step = await manager
+			.streamSimple(
+				TEST_MODEL,
+				normalizeContext({ systemPrompt: "Sys", tools: SAMPLE_TOOLS, messages: [{ role: "user", content: "Batch", timestamp: 1 }] }),
+				{ sessionId: "batch-pi-1" },
+			)
+			.result();
+		expect(step.stopReason).toBe("toolUse");
+		expect(step.content.filter((b) => b.type === "toolCall")).toHaveLength(4);
+		manager.cancelActiveTurn("batch-pi-1", "done");
+	});
+
+	test("quota/credits refusal normalization catches new agy 1.5.31+ messages without false-positiving generic 429", async () => {
+		tmpDir = mkdtempSync(join(tmpdir(), "agy-acp-quota-refusal-"));
+		const refusalAgent = join(tmpDir, "fake-refusal.mjs");
+		writeFileSync(
+			refusalAgent,
+			`
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "q-1", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] }] } });
+    return;
+  }
+  if (msg.method === "session/close") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const t = msg.params.prompt[msg.params.prompt.length - 1].text;
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "refusal", error: { message: t } } });
+  }
+});
+`,
+		);
+		manager = new AgyAcpManager({
+			clientFactory: (opts) => new AcpClient({ ...opts, binary: process.execPath, args: [refusalAgent] }),
+		});
+		const run = async (text: string) =>
+			(
+				await manager!
+					.streamSimple(TEST_MODEL, normalizeContext({ systemPrompt: "Sys", tools: [], messages: [{ role: "user", content: text, timestamp: 1 }] }), {
+						cacheRetention: "none",
+					})
+					.result()
+			).errorMessage;
+		expect(await run("Your AI credits balance is too low to continue.")).toMatch(/^Antigravity quota exceeded:/);
+		expect(await run("Your organization is out of prepaid AI credits.")).toMatch(/^Antigravity quota exceeded:/);
+		expect(await run("third-party quota reached")).toMatch(/^Antigravity quota exceeded:/);
+		expect(await run("5-hour usage limit reached")).toMatch(/^Antigravity quota exceeded:/);
+		expect(await run("Resource has been exhausted (e.g. check quota).")).toBe("Resource has been exhausted (e.g. check quota).");
+	});
+
+	test("extractDeduplicatedPiPrompt memoizes AGENTS.md check per cwd", () => {
+		tmpDir = mkdtempSync(join(tmpdir(), "agy-acp-cwd-memo-"));
+		const msgs: any[] = [
+			{ role: "system", sections: { project_context: "FULL AGENTS CONTENT", docs: "Docs" } },
+			{ role: "user", content: "hi", timestamp: 1 },
+		];
+		const first = extractDeduplicatedPiPrompt(msgs, undefined, tmpDir);
+		expect(first).toContain("FULL AGENTS CONTENT");
+		writeFileSync(join(tmpDir, "AGENTS.md"), "# late file");
+		const second = extractDeduplicatedPiPrompt(msgs, undefined, tmpDir);
+		expect(second).toBe(first);
+	});
+
+	test("extractDeduplicatedPiPrompt strips <model> section and fallback tag so model switches stay prompt-stable", () => {
+		const heliumSys: any = {
+			role: "system",
+			sections: {
+				preamble: "# Coding agent",
+				model: "<model>\nYou are powered by Gemini Helium.\n</model>",
+				docs: "<docs>Docs</docs>",
+			},
+		};
+		const neonSys: any = {
+			role: "system",
+			sections: {
+				preamble: "# Coding agent",
+				model: "<model>\nYou are powered by Gemini Neon.\n</model>",
+				docs: "<docs>Docs</docs>",
+			},
+		};
+		const a = extractDeduplicatedPiPrompt([heliumSys], undefined, "/tmp/nonexistent", {
+			agyHeadings: new Set(),
+			agySkills: new Set(),
+			hasProjectAgentsMd: false,
+		});
+		const b = extractDeduplicatedPiPrompt([neonSys], undefined, "/tmp/nonexistent", {
+			agyHeadings: new Set(),
+			agySkills: new Set(),
+			hasProjectAgentsMd: false,
+		});
+		expect(a).toBe(b);
+		expect(a).not.toContain("Gemini Helium");
+		expect(a).not.toContain("<model>");
+
+		const fallback = extractDeduplicatedPiPrompt(
+			[{ role: "user", content: "hi", timestamp: 1 }],
+			"Intro\n\n<model>\nYou are powered by Gemini Neon.\n</model>\n\nTail",
+			"/tmp/nonexistent",
+		);
+		expect(fallback).toBe("Intro\n\nTail");
+	});
+
+	test("mid-session model switch preserves live ACP session, /tree + model switch uses session/fork, and aborted turns never clobber lastMessageId", async () => {
+		tmpDir = mkdtempSync(join(tmpdir(), "agy-acp-switch-fork-"));
+		const fakeAgent = join(tmpDir, "fake-switch-fork.mjs");
+		writeFileSync(
+			fakeAgent,
+			`
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let newCount = 0;
+let currentModel = "gemini-helium";
+
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: "fake-agy", version: "1.6.2" },
+        agentCapabilities: {
+          mcpCapabilities: { http: true },
+          sessionCapabilities: { resume: {}, fork: {} },
+          _meta: { antigravity: { systemPrompt: { append: true } } },
+        },
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/new" || msg.method === "session/fork") {
+    const mcp = msg.params?.mcpServers?.[0];
+    if (mcp) {
+      await fetch(mcp.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", Authorization: mcp.headers[0].value },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }).catch(() => {});
+    }
+    if (msg.method === "session/new") newCount += 1;
+    const sid = msg.method === "session/fork"
+      ? "forked:" + (msg.params?._meta?.jetbrains?.air?.fork?.messageId || "end")
+      : "live-" + newCount;
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: sid,
+        configOptions: [
+          {
+            id: "model",
+            name: "Model",
+            type: "select",
+            currentValue: currentModel,
+            options: [
+              { value: "gemini-helium", name: "Helium" },
+              { value: "gemini-4-neon", name: "Neon" },
+            ],
+          },
+        ],
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/set_config_option") {
+    if (msg.params?.configId === "model") currentModel = msg.params.value;
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        configOptions: [
+          {
+            id: "model",
+            name: "Model",
+            type: "select",
+            currentValue: currentModel,
+            options: [
+              { value: "gemini-helium", name: "Helium" },
+              { value: "gemini-4-neon", name: "Neon" },
+            ],
+          },
+        ],
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/close") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    const text = msg.params?.prompt?.map((p) => p.text || "").join("") || "";
+    if (text.includes("FAIL_ME")) {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", messageId: "step-bad-99", content: { type: "text", text: "partial" } } } });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "refusal", error: { message: "bad turn" } } });
+      return;
+    }
+    const stepId = text.includes("Turn 2") ? "step-20" : text.includes("Forked") ? "step-30" : "step-10";
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", messageId: stepId, content: { type: "text", text: sid + "|" + currentModel + "|new=" + newCount } } } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+		);
+		const saved: any[] = [];
+		const heliumModel: Model<any> = { ...TEST_MODEL, id: "gemini-helium", name: "Gemini Helium (AGY ACP)" };
+		const neonModel: Model<any> = { ...TEST_MODEL, id: "gemini-4-neon", name: "Gemini Neon (AGY ACP)" };
+		manager = new AgyAcpManager({
+			clientFactory: (opts) => new AcpClient({ ...opts, binary: process.execPath, args: [fakeAgent] }),
+			onBindingSaved: (rec) => saved.push(rec),
+		});
+
+		const t1 = await manager
+			.streamSimple(
+				heliumModel,
+				normalizeContext({
+					systemPrompt: "Base\n<model>You are powered by Gemini Helium.</model>",
+					tools: SAMPLE_TOOLS,
+					messages: [{ role: "user", content: "Turn 1", timestamp: 1 }],
+				}),
+				{ sessionId: "pi-sw-1" },
+			)
+			.result();
+		expect((t1.content.find((b) => b.type === "text") as any).text).toBe("live-1|gemini-helium|new=1");
+		expect(saved.at(-1)?.lastMessageId).toBe("step-10");
+
+		// Switch model mid-session to Neon (system prompt <model> changes, must stay on live-1!)
+		const t2 = await manager
+			.streamSimple(
+				neonModel,
+				normalizeContext({
+					systemPrompt: "Base\n<model>You are powered by Gemini Neon.</model>",
+					tools: SAMPLE_TOOLS,
+					messages: [{ role: "user", content: "Turn 1", timestamp: 1 }, t1, { role: "user", content: "Turn 2", timestamp: 2 }],
+				}),
+				{ sessionId: "pi-sw-1" },
+			)
+			.result();
+		expect((t2.content.find((b) => b.type === "text") as any).text).toBe("live-1|gemini-4-neon|new=1");
+		expect(saved.at(-1)?.lastMessageId).toBe("step-20");
+
+		// Failed turn must NOT clobber lastMessageId
+		const tFail = await manager
+			.streamSimple(
+				neonModel,
+				normalizeContext({
+					systemPrompt: "Base\n<model>You are powered by Gemini Neon.</model>",
+					tools: SAMPLE_TOOLS,
+					messages: [
+						{ role: "user", content: "Turn 1", timestamp: 1 },
+						t1,
+						{ role: "user", content: "Turn 2", timestamp: 2 },
+						t2,
+						{ role: "user", content: "FAIL_ME", timestamp: 3 },
+					],
+				}),
+				{ sessionId: "pi-sw-1" },
+			)
+			.result();
+		expect(tFail.stopReason).toBe("error");
+		expect(saved.at(-1)?.lastMessageId).toBe("step-20");
+
+		// Simulate /tree rewind back to Turn 1 + switch model to Neon -> must call session/fork at step-10
+		await manager.resetSession("pi-sw-1");
+		manager.restoreBinding(saved[0], { mustFork: true, targetSessionId: "pi-sw-1" });
+		const tFork = await manager
+			.streamSimple(
+				neonModel,
+				normalizeContext({
+					systemPrompt: "Base\n<model>You are powered by Gemini Neon.</model>",
+					tools: SAMPLE_TOOLS,
+					messages: [{ role: "user", content: "Turn 1", timestamp: 1 }, t1, { role: "user", content: "Forked Q", timestamp: 4 }],
+				}),
+				{ sessionId: "pi-sw-1" },
+			)
+			.result();
+		expect((tFork.content.find((b) => b.type === "text") as any).text).toBe("forked:step-10|gemini-4-neon|new=1");
+	});
+
+	test("hasDivergedAcpSession detects when an ACP session advanced on another branch", () => {
+		const entries = [
+			{
+				id: "e1",
+				type: "custom",
+				customType: "agy-acp-binding",
+				data: { acpSessionId: "acp-1", syncedCount: 2, lastMessageId: "step-4" },
+			},
+			{
+				id: "e2",
+				type: "custom",
+				customType: "agy-acp-binding",
+				data: { acpSessionId: "acp-1", syncedCount: 4, lastMessageId: "step-7" },
+			},
+		];
+		expect(hasDivergedAcpSession(entries, "e1", "acp-1", 2, "step-4")).toBe(true);
+		expect(hasDivergedAcpSession(entries, "e2", "acp-1", 4, "step-7")).toBe(false);
+		expect(hasDivergedAcpSession([entries[0]!], "e1", "acp-1", 2, "step-4")).toBe(false);
 	});
 });

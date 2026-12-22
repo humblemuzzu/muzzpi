@@ -15,10 +15,23 @@ export interface AgyLoadedRules {
 	answerPlacement: boolean;
 }
 
-// Memoized once per process so the prompt prefix stays byte-stable across turns.
+// Memoized once per process (and per cwd for project files) so the prompt prefix stays byte-stable across turns.
 let cachedAgyHeadings: Set<string> | undefined;
 let cachedAgySkills: Set<string> | undefined;
 let cachedAgyRules: AgyLoadedRules | undefined;
+const cachedProjectContextFiles = new Map<string, { agents: boolean; claude: boolean }>();
+
+function getProjectContextFiles(cwd: string): { agents: boolean; claude: boolean } {
+	let entry = cachedProjectContextFiles.get(cwd);
+	if (!entry) {
+		entry = {
+			agents: existsSync(join(cwd, "AGENTS.md")),
+			claude: existsSync(join(cwd, "CLAUDE.md")),
+		};
+		cachedProjectContextFiles.set(cwd, entry);
+	}
+	return entry;
+}
 
 function getAgyGlobalHeadings(): Set<string> {
 	if (cachedAgyHeadings) return cachedAgyHeadings;
@@ -102,6 +115,12 @@ export function filterDuplicateSkills(
 	return filtered.includes("<skill>") ? filtered : "";
 }
 
+function stripModelTag(text: string | undefined): string | undefined {
+	if (!text) return text;
+	const stripped = text.replace(/\n*<model>[\s\S]*?<\/model>\n*/g, "\n\n").trim();
+	return stripped || undefined;
+}
+
 export function extractDeduplicatedPiPrompt(
 	allMessages: readonly Message[],
 	fallbackPrompt: string | undefined,
@@ -115,18 +134,21 @@ export function extractDeduplicatedPiPrompt(
 ): string | undefined {
 	const first = allMessages[0] as { role?: string; sections?: Record<string, unknown> } | undefined;
 	if (!first || first.role !== "system" || !first.sections || typeof first.sections !== "object") {
-		return fallbackPrompt;
+		return stripModelTag(fallbackPrompt);
 	}
 
 	const agyHeadings = overrides?.agyHeadings ?? getAgyGlobalHeadings();
 	const agySkills = overrides?.agySkills ?? getAgyLoadedSkills();
 	const hasAgyReplyFormat = overrides?.hasAgyReplyFormat ?? getAgyLoadedRules().replyFormat;
-	const hasAgentsMd = overrides?.hasProjectAgentsMd ?? existsSync(join(cwd, "AGENTS.md"));
-	const hasClaudeMd = existsSync(join(cwd, "CLAUDE.md"));
+	const projectFiles = getProjectContextFiles(cwd);
+	const hasAgentsMd = overrides?.hasProjectAgentsMd ?? projectFiles.agents;
+	const hasClaudeMd = projectFiles.claude;
 
 	const parts: string[] = [];
 	for (const [key, raw] of Object.entries(first.sections)) {
 		if (typeof raw !== "string" || !raw.trim()) continue;
+		// AGY owns model identity and switches models natively via session/set_config_option.
+		if (key === "model") continue;
 		if (key === "project_context") {
 			if (hasAgentsMd && !hasClaudeMd) {
 				parts.push(
@@ -154,15 +176,15 @@ export function extractDeduplicatedPiPrompt(
 		}
 		parts.push(raw.trim());
 	}
-	return parts.length > 0 ? parts.join("\n\n") : fallbackPrompt;
+	return parts.length > 0 ? parts.join("\n\n") : stripModelTag(fallbackPrompt);
 }
 
 export const AGY_BRAIN_OVERRIDES = `# Pi harness overrides for AGY
 
 These Pi harness rules override AGY's built-in prompt, its GEMINI.md, its config rules and its skills wherever they conflict.
 
-- Never call AGY's built-in tools (read_file, write_file, edit_file, run_command, grep_search, find_by_name, list_dir, search_web, ask_question, invoke_subagent, manage_subagents, manage_task, update_steps, schedule, run_workflow, swarm_*) for file, shell, search, web or planning work — and never fall back to them when a Pi tool refuses a secret or blocked action. Pi's bridged tools on MCP server "pi" do that work. The only exception is calling read_file on an image AGY offloaded into its own \`.system_generated/steps/\` folder after a Pi tool returned it.
-- If AGY prefixes Pi tools with a hash after reconnect (e.g. \`mcp_pi_<hash>_bash\` vs \`mcp_pi_bash\`), always call whichever \`mcp_pi_*\` tool names are declared in the current turn.
+- Never call AGY's built-in tools (read_file, write_file, edit_file, run_command, grep_search, find_by_name, list_dir, search_web, ask_question, invoke_subagent, define_subagent, manage_subagents, manage_task, send_message, update_steps, schedule, run_workflow, swarm) for file, shell, search, web or planning work — and never fall back to them when a Pi tool refuses a secret or blocked action. Pi's bridged tools on MCP server "pi" do that work. If AGY offloads a long tool output into \`.system_generated/steps/*/output.txt\`, read it with Pi's \`read\` tool (\`read_range\`). The only exception for AGY's \`read_file\` is an image AGY offloaded as \`media_*\` in \`.system_generated/steps/\` after a Pi tool returned it.
+- If AGY prefixes Pi tools with a hash after reconnect or fork (e.g. \`mcp_pi_<hash>_bash\` vs \`mcp_pi_bash\`), always call whichever \`mcp_pi_*\` tool names are declared in the current turn and use that same \`pi_<hash>\` server name in \`call_mcp_tool\`.
 - Use Pi's native web and sub-agent tools (\`read_web_page\`, \`web_search\`, \`chad\`, \`delegate\`, \`oracle\`, \`finder\`, \`librarian\`, \`review_code\`) instead of standalone AGY workflows such as the \`crawl\` CLI or \`pi-worker\`.
 - For temporary scripts and test files use the project's \`.scratch/\` directory (create it if needed). Never write files into AGY's brain or artifact directory (\`~/.gemini/antigravity-cli/brain\`), including its scratch and \`.system_generated\` folders.
 - Ignore AGY's built-in slash command suggestions, artifact workflow, and clickable \`file://\` link instructions; follow Pi's commands and the rules "How your replies look" and "Where your answers go".`;
@@ -226,10 +248,10 @@ export function buildOptionBSystemAppend(
 		}
 		const mappingLine = overrides.length > 0 ? ` Tool mapping: ${overrides.join(", ")}.` : "";
 		routing.push(
-			`Always use Pi's bridged tools on MCP server "pi" (mcp_pi_<tool> or call_mcp_tool with ServerName "pi") instead of AGY's built-in file, search, shell, question, or subagent tools.${mappingLine} Pi's tools enforce file locks, undo tracking, comment guardrails, secret scrubbing, and Pi's searchd index.`,
+			`Always use Pi's bridged tools on MCP server "pi" (or "pi_<hash>" if hashed on reconnect/fork — mcp_pi_* or call_mcp_tool with that ServerName) instead of AGY's built-in file, search, shell, question, or subagent tools.${mappingLine} Pi's tools enforce file locks, undo tracking, comment guardrails, secret scrubbing, and Pi's searchd index.`,
 		);
 		routing.push(
-			'If a long-running Pi tool returns "STILL RUNNING" with a callId, call "pi_poll_tool" on MCP server "pi" with {"callId":"<id>"} until it completes.',
+			'If a long-running Pi tool returns "STILL RUNNING" with a callId, call "pi_poll_tool" on that same Pi MCP server with {"callId":"<id>"} until it completes.',
 		);
 	}
 	if (hasCodemode) {
