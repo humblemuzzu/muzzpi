@@ -16,8 +16,10 @@ import {
 	type ToolCall,
 	type ToolResultMessage,
 	type TranscriptContext,
+	type Usage,
 } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { AGY_KEEPALIVE_PROMPT, type AgyPingResult } from "./keep-alive";
 import {
 	MCP_BRIDGE_NAME,
 	POLL_TOOL_NAME,
@@ -61,6 +63,9 @@ const TOOL_BATCH_COALESCE_MS = 8;
 const TOOL_BATCH_MAX_WAIT_MS = 24;
 const MCP_PRELOAD_WAIT_MS = 250;
 const MCP_PRELOAD_RETRY_WAIT_MS = 1_000;
+const PING_TIMEOUT_MS = 20_000;
+const PING_CANCEL_ABORT_MS = 2_500;
+const PING_DRAIN_TIMEOUT_MS = 3_000;
 
 export interface PersistedAgyBinding {
 	piSessionId: string;
@@ -90,6 +95,8 @@ export interface AgySessionBinding {
 	mustFork?: boolean;
 	allowEndFork?: boolean;
 	lastContextUsed?: number;
+	lastRequestAt?: number;
+	lastTurnOk?: boolean;
 }
 
 export interface AgyRuntimeSnapshot {
@@ -97,11 +104,15 @@ export interface AgyRuntimeSnapshot {
 	binaryPath?: string;
 	agentVersion?: string;
 	sessionId?: string;
+	attached: boolean;
 	cwd?: string;
 	tierName?: string;
 	currentModel?: string;
 	currentThought?: string;
 	bridgedTools: number;
+	lastContextUsed?: number;
+	lastRequestAt?: number;
+	lastTurnOk?: boolean;
 }
 
 interface ActiveTurnSink {
@@ -425,6 +436,8 @@ export class AgyAcpManager {
 	private readonly updateListeners = new Set<(n: AcpSessionUpdateNotification) => void>();
 	private readonly bindings = new Map<string, AgySessionBinding>();
 	private readonly activeTurns = new Map<string, ActiveTurnController>();
+	private readonly activePings = new Map<string, { promise: Promise<void>; cancel: () => void }>();
+	private readonly pingSessionIds = new Set<string>();
 	private readonly ephemeralSessionIds = new Set<string>();
 	private prewarmPromise?: Promise<void>;
 	private warmed = false;
@@ -482,12 +495,177 @@ export class AgyAcpManager {
 			binaryPath: this.client?.binaryPath,
 			agentVersion: this.client?.agentInfo?.version,
 			sessionId: binding?.acpSessionId,
+			attached: binding?.attached ?? false,
 			cwd: binding?.cwd,
 			tierName: binding?.tierName,
 			currentModel: binding?.currentModel,
 			currentThought: binding?.currentThought,
 			bridgedTools: binding?.route?.tools.length ?? 0,
+			lastContextUsed: binding?.lastContextUsed,
+			lastRequestAt: binding?.lastRequestAt,
+			lastTurnOk: binding?.lastTurnOk,
 		};
+	}
+
+	private async drainActivePing(sessionKey: string): Promise<void> {
+		const ping = this.activePings.get(sessionKey);
+		if (!ping) return;
+		ping.cancel();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			await Promise.race([
+				ping.promise.catch(() => undefined),
+				new Promise<void>((resolve) => {
+					timer = setTimeout(resolve, PING_DRAIN_TIMEOUT_MS);
+					timer.unref?.();
+				}),
+			]);
+		} finally {
+			if (timer) clearTimeout(timer);
+		}
+	}
+
+	private cancelAllActivePings(): void {
+		for (const ping of this.activePings.values()) ping.cancel();
+	}
+
+	/**
+	 * Sends a tiny cache-refresh prompt on an idle-but-attached ACP session while
+	 * background subagents run, without touching Pi's transcript or `/tree` binding state.
+	 */
+	async pingSession(
+		sessionKey: string,
+		model: Model<Api>,
+		signal?: AbortSignal,
+	): Promise<AgyPingResult> {
+		if (signal?.aborted) return { kind: "cancelled" };
+		const client = this.client;
+		const binding = this.bindings.get(sessionKey);
+		if (this.activePings.has(sessionKey)) return { kind: "busy" };
+		if (!client?.isAlive || !binding?.attached || this.activeTurns.has(sessionKey)) {
+			return { kind: "terminal" };
+		}
+		const targetBase = stripEffortSuffix(model.id);
+		if (binding.currentModel && stripEffortSuffix(binding.currentModel) !== targetBase) {
+			return { kind: "terminal" };
+		}
+
+		const sessionId = binding.acpSessionId;
+		let cancelled = false;
+		let timedOut = false;
+		let forcedLocalAbort = false;
+		let lastContextUsed: number | undefined;
+		let latestTurnUsage: AcpPromptUsage | undefined;
+		const rpcAbort = new AbortController();
+		let cancelFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+		const unsub = this.onSessionUpdate((notification) => {
+			if (notification.sessionId !== sessionId) return;
+			const update = notification.update;
+			if (update.sessionUpdate !== "usage_update") return;
+			if (typeof update.used === "number" && Number.isFinite(update.used) && update.used > 0) {
+				lastContextUsed = update.used;
+			}
+			const tu = extractTurnUsage(update as Record<string, unknown>);
+			if (tu) latestTurnUsage = tu;
+		});
+
+		const cancel = (fromTimeout = false) => {
+			if (cancelled) return;
+			cancelled = true;
+			if (fromTimeout) timedOut = true;
+			// Synchronously release local listeners and permission guard before waiting on server cancel.
+			unsub();
+			this.pingSessionIds.delete(sessionId);
+			client.cancel(sessionId);
+			cancelFallbackTimer = setTimeout(() => {
+				forcedLocalAbort = true;
+				rpcAbort.abort();
+			}, PING_CANCEL_ABORT_MS);
+			cancelFallbackTimer.unref?.();
+		};
+		const onAbort = () => cancel(false);
+		signal?.addEventListener("abort", onAbort, { once: true });
+		const timeoutTimer = setTimeout(() => cancel(true), PING_TIMEOUT_MS);
+		timeoutTimer.unref?.();
+
+		let resolveDone!: () => void;
+		const donePromise = new Promise<void>((r) => {
+			resolveDone = r;
+		});
+		const entry = { promise: donePromise, cancel: () => cancel(false) };
+		this.activePings.set(sessionKey, entry);
+		this.pingSessionIds.add(sessionId);
+
+		try {
+			const result = await client.prompt(
+				sessionId,
+				[{ type: "text", text: AGY_KEEPALIVE_PROMPT }],
+				rpcAbort.signal,
+			);
+			if (timedOut) return { kind: "terminal" };
+			if (cancelled || signal?.aborted) {
+				return { kind: "cancelled" };
+			}
+			if (result.stopReason === "cancelled" || result.stopReason === "refusal" || Boolean(result.error)) {
+				return { kind: "terminal" };
+			}
+			const scratch: AssistantMessage = {
+				role: "assistant",
+				content: [],
+				api: model.api,
+				provider: model.provider,
+				model: model.id,
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: "stop",
+				timestamp: Date.now(),
+			};
+			// Require per-step turnUsage so cumulative history can never mask a cold miss.
+			if (!latestTurnUsage) {
+				applyAcpUsage(scratch, result.usage, lastContextUsed, model, false);
+				return { kind: "miss", usage: scratch.usage };
+			}
+			applyAcpUsage(scratch, latestTurnUsage, lastContextUsed, model, true);
+			const usage: Usage = scratch.usage;
+			const totalIn = usage.input + usage.cacheRead + usage.cacheWrite;
+			const cacheHit = totalIn > 0 && usage.cacheRead >= totalIn * 0.5;
+			if (lastContextUsed && lastContextUsed > 0 && binding.attached) {
+				binding.lastContextUsed = lastContextUsed;
+			}
+			return cacheHit ? { kind: "hit", usage } : { kind: "miss", usage };
+		} catch (err) {
+			if (timedOut) return { kind: "terminal" };
+			if (cancelled || signal?.aborted) return { kind: "cancelled" };
+			const msg = err instanceof Error ? err.message : String(err);
+			if (/quota|credit|usage limit|refus|auth|session not found/i.test(msg)) {
+				return { kind: "terminal" };
+			}
+			return { kind: "transient" };
+		} finally {
+			clearTimeout(timeoutTimer);
+			if (cancelFallbackTimer) clearTimeout(cancelFallbackTimer);
+			unsub();
+			signal?.removeEventListener("abort", onAbort);
+			this.pingSessionIds.delete(sessionId);
+			if (this.activePings.get(sessionKey) === entry) {
+				this.activePings.delete(sessionKey);
+			}
+			// If the server never answered session/cancel before aborting, detach so the next real turn cannot overlap a live server ping.
+			if (forcedLocalAbort && this.bindings.get(sessionKey) === binding) {
+				binding.attached = false;
+				binding.lastTurnOk = false;
+				binding.route?.dispose();
+				this.bindings.delete(sessionKey);
+			}
+			resolveDone();
+		}
 	}
 
 	cancelActiveTurn(sessionKey: string, reason?: string): void {
@@ -499,6 +677,7 @@ export class AgyAcpManager {
 
 	async resetSession(sessionKey?: string): Promise<void> {
 		if (!sessionKey) {
+			this.cancelAllActivePings();
 			this.cancelAllActiveTurns("Antigravity session reset");
 			const prev = [...this.bindings.values()];
 			this.bindings.clear();
@@ -508,6 +687,7 @@ export class AgyAcpManager {
 			}
 			return;
 		}
+		await this.drainActivePing(sessionKey);
 		this.cancelActiveTurn(sessionKey, "Antigravity session reset");
 		const binding = this.bindings.get(sessionKey);
 		this.bindings.delete(sessionKey);
@@ -544,10 +724,12 @@ export class AgyAcpManager {
 	async shutdown(): Promise<void> {
 		this.warmed = false;
 		this.prewarmPromise = undefined;
+		this.cancelAllActivePings();
 		this.cancelAllActiveTurns("Antigravity shutdown");
 		const prev = [...this.bindings.values()];
 		this.bindings.clear();
 		this.ephemeralSessionIds.clear();
+		this.pingSessionIds.clear();
 		for (const b of prev) b.route?.dispose();
 		this.unsubscribeUpdates?.();
 		this.unsubscribeUpdates = undefined;
@@ -599,6 +781,8 @@ export class AgyAcpManager {
 					this.warmed = false;
 					for (const b of this.bindings.values()) b.attached = false;
 					this.ephemeralSessionIds.clear();
+					this.pingSessionIds.clear();
+					this.cancelAllActivePings();
 					this.cancelAllActiveTurns("Antigravity ACP process exited");
 				}
 			},
@@ -631,7 +815,7 @@ export class AgyAcpManager {
 	private async handlePermission(
 		params: AcpRequestPermissionParams,
 	): Promise<AcpRequestPermissionResult> {
-		if (this.ephemeralSessionIds.has(params.sessionId)) {
+		if (this.ephemeralSessionIds.has(params.sessionId) || this.pingSessionIds.has(params.sessionId)) {
 			return pickPermissionOption(params, false);
 		}
 		if (isInternalPiMcpCall(params.toolCall)) {
@@ -654,7 +838,10 @@ export class AgyAcpManager {
 	}
 
 	private async handleElicitation(params: AcpElicitationParams): Promise<AcpElicitationResult> {
-		if (params.sessionId && this.ephemeralSessionIds.has(params.sessionId)) {
+		if (
+			params.sessionId &&
+			(this.ephemeralSessionIds.has(params.sessionId) || this.pingSessionIds.has(params.sessionId))
+		) {
 			return { action: "cancel" };
 		}
 		const ctx = this.uiContext;
@@ -930,6 +1117,9 @@ export class AgyAcpManager {
 			const sessionKey = options?.sessionId || "__default__";
 			const isEphemeral =
 				options?.cacheRetention === "none" || piTools.length === 0 || !options?.sessionId;
+			if (!isEphemeral) {
+				await this.drainActivePing(sessionKey);
+			}
 			const existingTurn = isEphemeral ? undefined : this.activeTurns.get(sessionKey);
 
 			if (existingTurn) {
@@ -952,6 +1142,7 @@ export class AgyAcpManager {
 									binding.syncedCount = nextTranscript.length;
 									binding.prefixHash = hashPrefix(nextTranscript, nextTranscript.length);
 									binding.lastMessageId = msgId;
+									binding.lastTurnOk = true;
 									this.onBindingSaved?.({
 										piSessionId: sessionKey,
 										acpSessionId: binding.acpSessionId,
@@ -982,6 +1173,11 @@ export class AgyAcpManager {
 
 					const steerAddendum = steers.length > 0 ? formatSteerAddendum(steers) : undefined;
 					// Attach sink before resolving MCP calls so no output chunks arrive unattached.
+					const liveBinding = this.bindings.get(sessionKey);
+					if (liveBinding) {
+						liveBinding.lastRequestAt = Date.now();
+						liveBinding.lastTurnOk = false;
+					}
 					existingTurn.attachSink(sink);
 					for (let i = 0; i < matched.length; i++) {
 						const msg = matched[i]!;
@@ -1469,6 +1665,7 @@ export class AgyAcpManager {
 					binding.syncedCount = nextTranscript.length;
 					binding.prefixHash = hashPrefix(nextTranscript, nextTranscript.length);
 					binding.lastMessageId = msgId;
+					binding.lastTurnOk = true;
 					this.onBindingSaved?.({
 						piSessionId: sessionKey,
 						acpSessionId: binding.acpSessionId,
@@ -1503,6 +1700,10 @@ export class AgyAcpManager {
 				options.signal.addEventListener("abort", onAbort, { once: true });
 			}
 
+			if (!isEphemeral && binding) {
+				binding.lastRequestAt = Date.now();
+				binding.lastTurnOk = false;
+			}
 			void client
 				.prompt(sessionId, outboundPrompt)
 				.then((result) => {

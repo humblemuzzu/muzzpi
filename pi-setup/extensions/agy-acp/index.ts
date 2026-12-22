@@ -1,6 +1,9 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { AGENT_RUNS_CHANNEL, type RunSnapshot } from "../tools/lib/agent-channel";
 import { completeWords, findWord, splitArgs, unknownWord, type Word } from "../tools/lib/command-args";
+import { CACHE_PING_CHANNEL, CACHE_PING_ENTRY, type CachePing } from "../tools/lib/prompt-cache";
 import { SUB_AGENT_TOOLS_ENV } from "../tools/lib/sub-agent-prompt";
+import { AgyKeepAlive } from "./keep-alive";
 import {
 	AGY_API_ID,
 	AGY_PROVIDER_ID,
@@ -55,6 +58,12 @@ function isAgyModel(ctx: ExtensionContext | undefined): boolean {
 	return ctx?.model?.provider === AGY_PROVIDER_ID;
 }
 
+function countLiveRuns(runs: unknown): number {
+	return Array.isArray(runs)
+		? (runs as RunSnapshot[]).filter((r) => r.status === "queued" || r.status === "running").length
+		: 0;
+}
+
 export default function agyAcpExtension(pi: ExtensionAPI) {
 	const isSubagent = Boolean(process.env[SUB_AGENT_TOOLS_ENV]?.trim());
 	let ctxRef: ExtensionContext | undefined;
@@ -76,6 +85,26 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 			} catch {}
 		},
 	});
+
+	const keepAlive = isSubagent
+		? undefined
+		: new AgyKeepAlive({
+				now: Date.now,
+				schedule: (fire, ms) => {
+					const timer = setTimeout(fire, ms);
+					timer.unref?.();
+					return () => clearTimeout(timer);
+				},
+				ping: (sessionKey, model, signal) => manager.pingSession(sessionKey, model, signal),
+				warmed: (model, usage, ttlMs) => {
+					if (!alive) return;
+					const ping: CachePing = { provider: AGY_PROVIDER_ID, model: model.id, ttlMs, usage };
+					try {
+						pi.appendEntry(CACHE_PING_ENTRY, ping);
+						pi.events.emit(CACHE_PING_CHANNEL, ping);
+					} catch {}
+				},
+			});
 
 	const restoreBranchBinding = (ctx: ExtensionContext, options?: { forceFork?: boolean }): void => {
 		const sessionId = ctx.sessionManager.getSessionId();
@@ -225,6 +254,7 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 		alive = true;
 		ctxRef = ctx;
 		manager.setUiContext(ctx);
+		keepAlive?.forget({ resetStats: true });
 		if (!syncedCatalogPrices) {
 			syncedCatalogPrices = true;
 			registerModels(toProviderModels(SEED_MODELS, catalogLookup(ctx)));
@@ -238,25 +268,62 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 		alive = true;
 		ctxRef = ctx;
 		manager.setUiContext(ctx);
+		keepAlive?.forget();
 		paintHud(true);
 		scheduleWarmAndQuota(ctx, 0);
+	});
+
+	pi.on("agent_start", () => {
+		keepAlive?.onTurnStart();
 	});
 
 	pi.on("agent_end", (_event, ctx) => {
 		manager.cancelActiveTurn(ctx.sessionManager.getSessionId(), "Pi agent turn ended");
 	});
 
+	pi.on("agent_settled", (event, ctx) => {
+		if (!keepAlive || !alive) return;
+		const aborted = Boolean((event as { aborted?: boolean } | undefined)?.aborted);
+		if (aborted || !isAgyModel(ctx) || !ctx.model) {
+			keepAlive.forget();
+			return;
+		}
+		const sessionId = ctx.sessionManager.getSessionId();
+		const snap = manager.getSnapshot(sessionId);
+		if (!snap.sessionId || !snap.attached || !snap.lastTurnOk || !snap.lastRequestAt) {
+			keepAlive.forget();
+			return;
+		}
+		const promptTokens = snap.lastContextUsed ?? ctx.getContextUsage()?.tokens ?? 0;
+		keepAlive.onTurnEnd({
+			sessionKey: sessionId,
+			model: ctx.model,
+			promptTokens,
+			at: snap.lastRequestAt,
+		});
+	});
+
+	if (keepAlive) {
+		pi.events.on(AGENT_RUNS_CHANNEL, (runs) => {
+			if (!alive) return;
+			keepAlive.onBackgroundRuns(countLiveRuns(runs));
+		});
+	}
+
 	pi.on("session_tree", async (_event, ctx) => {
+		keepAlive?.forget();
 		await manager.resetSession(ctx.sessionManager.getSessionId());
 		restoreBranchBinding(ctx, { forceFork: true });
 	});
 
 	pi.on("session_compact", async (_event, ctx) => {
+		keepAlive?.forget();
 		await manager.resetSession(ctx.sessionManager.getSessionId());
 	});
 
 	pi.on("session_shutdown", async () => {
 		alive = false;
+		keepAlive?.forget({ resetStats: true });
 		if (prewarmTimer) {
 			clearTimeout(prewarmTimer);
 			prewarmTimer = undefined;
@@ -290,6 +357,7 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 			}
 
 			if (found?.name === "reset") {
+				keepAlive?.forget();
 				await manager.resetSession(ctx.sessionManager.getSessionId());
 				ctx.ui.notify("Antigravity ACP session binding cleared. Next turn starts fresh.", "info");
 				return;
@@ -324,6 +392,12 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 			}
 
 			const snap = manager.getSnapshot(ctx.sessionManager.getSessionId());
+			const ka = keepAlive?.getStatus();
+			const kaLine = !ka || !ka.enabled
+				? "disabled (PI_AGY_KEEPALIVE=0)"
+				: ka.armed && ka.intervalMs
+					? `armed (${Math.round(ka.intervalMs / 1000)}s interval · ${ka.pingsLeft ?? "auto"} left · warmed ${ka.warmCount}×)`
+					: `idle (fires on background runs · warmed ${ka.warmCount}×)`;
 			const lines = [
 				"Antigravity ACP (safe mode · Option B)",
 				"",
@@ -333,6 +407,7 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 				`   tier       : ${snap.tierName ?? "unknown"}`,
 				`   pi tools   : ${snap.bridgedTools} bridged over loopback MCP`,
 				`   compaction : ${Math.round(GEMINI_COMPACT_CEILING / 1000)}k ceiling (override ${AGY_AUTO_COMPACT_OVERRIDE})`,
+				`   keep-alive : ${kaLine}`,
 			];
 			const q = await quota.fetch({ force: false });
 			if (q) {

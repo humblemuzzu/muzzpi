@@ -6,6 +6,14 @@ import { fileURLToPath } from "node:url";
 import { PassThrough } from "node:stream";
 import { normalizeContext, type AssistantMessage, type Model, type Tool } from "@earendil-works/pi-ai";
 import { hasDivergedAcpSession } from "./index";
+import {
+	AGY_KEEPALIVE_PROMPT,
+	AgyKeepAlive,
+	agyKeepAlivePolicy,
+	agyPingBudget,
+	isAgyKeepAliveDisabled,
+	type AgyPingResult,
+} from "./keep-alive";
 import { ALWAYS_LOAD_PI_TOOLS, MCP_BRIDGE_NAME, POLL_TOOL_NAME, PiMcpBridge } from "./mcp-bridge";
 import {
 	AGY_API_ID,
@@ -1909,5 +1917,545 @@ rl.on("line", async (line) => {
 		expect(hasDivergedAcpSession(entries, "e1", "acp-1", 2, "step-4")).toBe(true);
 		expect(hasDivergedAcpSession(entries, "e2", "acp-1", 4, "step-7")).toBe(false);
 		expect(hasDivergedAcpSession([entries[0]!], "e1", "acp-1", 2, "step-4")).toBe(false);
+	});
+});
+
+describe("AgyKeepAlive (Neon & Helium background-wait cache warmer)", () => {
+	let kaTmpDir: string | undefined;
+	let kaManager: AgyAcpManager | undefined;
+
+	afterEach(async () => {
+		if (kaManager) {
+			await kaManager.shutdown();
+			kaManager = undefined;
+		}
+		if (kaTmpDir) {
+			rmSync(kaTmpDir, { recursive: true, force: true });
+			kaTmpDir = undefined;
+		}
+	});
+
+	const neonModel: Model<any> = {
+		...TEST_MODEL,
+		id: "gemini-4-neon",
+		cost: resolveModelCost("gemini-4-neon"),
+	};
+	const heliumModel: Model<any> = {
+		...TEST_MODEL,
+		id: "gemini-helium",
+		cost: resolveModelCost("gemini-helium"),
+	};
+
+	function createFakeClock() {
+		let t = 1_000_000;
+		const timers = new Map<number, { at: number; fire: () => void }>();
+		let seq = 1;
+		return {
+			now: () => t,
+			schedule: (fire: () => void, ms: number) => {
+				const id = seq++;
+				timers.set(id, { at: t + ms, fire });
+				return () => {
+					timers.delete(id);
+				};
+			},
+			advance: async (ms: number) => {
+				const target = t + ms;
+				while (true) {
+					let nextId: number | undefined;
+					let nextAt = Infinity;
+					for (const [id, entry] of timers) {
+						if (entry.at <= target && entry.at < nextAt) {
+							nextAt = entry.at;
+							nextId = id;
+						}
+					}
+					if (nextId === undefined) break;
+					const entry = timers.get(nextId)!;
+					timers.delete(nextId);
+					t = entry.at;
+					entry.fire();
+					await new Promise((r) => setTimeout(r, 0));
+				}
+				t = target;
+			},
+			pendingCount: () => timers.size,
+		};
+	}
+
+	test("policies and ski-rental budgets match Neon, Helium, Hydrogen, Carbon, and skip Claude", () => {
+		expect(agyKeepAlivePolicy("gemini-4-neon")).toMatchObject({ intervalMs: 720_000, deadlineMs: 960_000, minPromptTokens: 80_000, maxPings: 10 });
+		expect(agyKeepAlivePolicy("gemini-helium")).toMatchObject({ intervalMs: 75_000, deadlineMs: 95_000, minPromptTokens: 100_000, maxPings: 8 });
+		expect(agyKeepAlivePolicy("gemini-4-helium-high")).toMatchObject({ intervalMs: 75_000 });
+		expect(agyKeepAlivePolicy("gemini-4-hydrogen")).toMatchObject({ intervalMs: 150_000 });
+		expect(agyKeepAlivePolicy("claude-sonnet-5-5")).toBeUndefined();
+
+		expect(agyPingBudget(heliumModel, 50_000, agyKeepAlivePolicy("gemini-helium")!)).toBe(0);
+		expect(agyPingBudget(heliumModel, 100_000, agyKeepAlivePolicy("gemini-helium")!)).toBeGreaterThanOrEqual(6);
+		expect(agyPingBudget(heliumModel, 400_000, agyKeepAlivePolicy("gemini-helium")!)).toBe(8);
+		expect(agyPingBudget(neonModel, 70_000, agyKeepAlivePolicy("gemini-4-neon")!)).toBe(0);
+		expect(agyPingBudget(neonModel, 300_000, agyKeepAlivePolicy("gemini-4-neon")!)).toBe(9);
+		expect(agyPingBudget(neonModel, 400_000, agyKeepAlivePolicy("gemini-4-neon")!)).toBe(10);
+
+		expect(isAgyKeepAliveDisabled({ PI_AGY_KEEPALIVE: "0" })).toBe(true);
+		expect(isAgyKeepAliveDisabled({ PI_AGY_KEEPALIVE: "off" })).toBe(true);
+		expect(isAgyKeepAliveDisabled({})).toBe(false);
+	});
+
+	test("fires only while background runs are active, respects budget, stops on miss/terminal, survives 0->1 flaps, and ignores idle sessions", async () => {
+		const clock = createFakeClock();
+		const pings: Array<{ sessionKey: string; modelId: string; at: number }> = [];
+		const warmed: number[] = [];
+		let nextOutcome: AgyPingResult = {
+			kind: "hit",
+			usage: { input: 2300, output: 12, cacheRead: 200_000, cacheWrite: 0, totalTokens: 202_312, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+		};
+
+		const ka = new AgyKeepAlive({
+			now: clock.now,
+			schedule: clock.schedule,
+			isDisabled: () => false,
+			ping: async (sessionKey, model) => {
+				pings.push({ sessionKey, modelId: model.id, at: clock.now() });
+				return nextOutcome;
+			},
+			warmed: (_model, _usage, ttl) => warmed.push(ttl),
+		});
+
+		// Idle session (liveRuns = 0) must NEVER fire
+		ka.onTurnEnd({ sessionKey: "s1", model: heliumModel, promptTokens: 200_000 });
+		await clock.advance(300_000);
+		expect(pings).toHaveLength(0);
+
+		// Background delegate starts -> fires at 75s intervals
+		ka.onTurnEnd({ sessionKey: "s1", model: heliumModel, promptTokens: 200_000 });
+		ka.onBackgroundRuns(2);
+		await clock.advance(75_000);
+		expect(pings).toHaveLength(1);
+		expect(warmed).toHaveLength(1);
+		await clock.advance(75_000);
+		expect(pings).toHaveLength(2);
+		expect(warmed).toHaveLength(2);
+
+		// Cold cache miss stops further pings immediately (never loop-burns quota)
+		nextOutcome = {
+			kind: "miss",
+			usage: { input: 205_000, output: 12, cacheRead: 0, cacheWrite: 0, totalTokens: 205_012, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+		};
+		await clock.advance(75_000);
+		expect(pings).toHaveLength(3);
+		expect(warmed).toHaveLength(2);
+		await clock.advance(300_000);
+		expect(pings).toHaveLength(3);
+
+		// Terminal refusal/quota error abandons immediately with zero retries and no refund
+		const termClock = createFakeClock();
+		let termCalls = 0;
+		const termKa = new AgyKeepAlive({
+			now: termClock.now,
+			schedule: termClock.schedule,
+			isDisabled: () => false,
+			ping: async () => {
+				termCalls++;
+				return { kind: "terminal" };
+			},
+			warmed: () => {},
+		});
+		termKa.onTurnEnd({ sessionKey: "s-term", model: heliumModel, promptTokens: 200_000 });
+		termKa.onBackgroundRuns(1);
+		await termClock.advance(300_000);
+		expect(termCalls).toBe(1);
+		expect(termKa.getStatus().armed).toBe(false);
+
+		// Unsolicited server "cancelled" (without local abort) must abandon immediately, never 0ms-burst budget
+		const unsolClock = createFakeClock();
+		let unsolCalls = 0;
+		const unsolKa = new AgyKeepAlive({
+			now: unsolClock.now,
+			schedule: unsolClock.schedule,
+			isDisabled: () => false,
+			ping: async () => {
+				unsolCalls++;
+				return { kind: "cancelled" };
+			},
+			warmed: () => {},
+		});
+		unsolKa.onTurnEnd({ sessionKey: "s-unsol", model: heliumModel, promptTokens: 200_000 });
+		unsolKa.onBackgroundRuns(1);
+		await unsolClock.advance(300_000);
+		expect(unsolCalls).toBe(1);
+		expect(unsolKa.getStatus().armed).toBe(false);
+
+		// Brief 0->1->0->1 background-run flap while a ping is settling must NOT falsely abandon
+		const flapClock = createFakeClock();
+		let releaseFirstPing!: () => void;
+		let flapCalls = 0;
+		let flapWarmed = 0;
+		const flapKa = new AgyKeepAlive({
+			now: flapClock.now,
+			schedule: flapClock.schedule,
+			isDisabled: () => false,
+			ping: async (_sk, _m, sig) => {
+				flapCalls++;
+				if (flapCalls === 1) {
+					await new Promise<void>((r) => {
+						releaseFirstPing = r;
+					});
+					return sig.aborted ? { kind: "cancelled" } : { kind: "hit", usage: (nextOutcome as any).usage };
+				}
+				return {
+					kind: "hit",
+					usage: { input: 2300, output: 12, cacheRead: 200_000, cacheWrite: 0, totalTokens: 202_312, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+				};
+			},
+			warmed: () => {
+				flapWarmed++;
+			},
+		});
+		flapKa.onTurnEnd({ sessionKey: "s-flap", model: heliumModel, promptTokens: 200_000 });
+		flapKa.onBackgroundRuns(1);
+		await flapClock.advance(75_000);
+		expect(flapCalls).toBe(1);
+		flapKa.onBackgroundRuns(0);
+		flapKa.onBackgroundRuns(1);
+		// Must not start ping #2 while ping #1 is still settling
+		expect(flapCalls).toBe(1);
+		releaseFirstPing();
+		await new Promise((r) => setTimeout(r, 0));
+		await flapClock.advance(1_000);
+		expect(flapCalls).toBe(2);
+		expect(flapWarmed).toBe(1);
+		expect(flapKa.getStatus().armed).toBe(true);
+
+		// New turn resets budget; stopping background runs cancels timer
+		nextOutcome = {
+			kind: "hit",
+			usage: { input: 2300, output: 12, cacheRead: 200_000, cacheWrite: 0, totalTokens: 202_312, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+		};
+		ka.onTurnEnd({ sessionKey: "s1", model: neonModel, promptTokens: 300_000 });
+		ka.onBackgroundRuns(1);
+		expect(ka.getStatus().armed).toBe(true);
+		ka.onBackgroundRuns(0);
+		expect(ka.getStatus().armed).toBe(false);
+		await clock.advance(1_000_000);
+		expect(pings).toHaveLength(3);
+
+		// Late timer past deadline (e.g. laptop sleep) abandons without firing
+		const lateClock = createFakeClock();
+		const latePings: number[] = [];
+		let savedFire: (() => void) | undefined;
+		const lateKa = new AgyKeepAlive({
+			now: lateClock.now,
+			schedule: (fire) => {
+				savedFire = fire;
+				return () => {
+					savedFire = undefined;
+				};
+			},
+			isDisabled: () => false,
+			ping: async () => {
+				latePings.push(lateClock.now());
+				return nextOutcome;
+			},
+			warmed: () => {},
+		});
+		lateKa.onTurnEnd({ sessionKey: "s2", model: heliumModel, promptTokens: 200_000 });
+		lateKa.onBackgroundRuns(1);
+		await lateClock.advance(100_000); // > 95s deadline before timer executes
+		savedFire?.();
+		await new Promise((r) => setTimeout(r, 0));
+		expect(latePings).toHaveLength(0);
+
+		// Transient failure retries once halfway to deadline, then abandons on second failure
+		const retryClock = createFakeClock();
+		let failCalls = 0;
+		const retryKa = new AgyKeepAlive({
+			now: retryClock.now,
+			schedule: retryClock.schedule,
+			isDisabled: () => false,
+			ping: async () => {
+				failCalls++;
+				return { kind: "transient" };
+			},
+			warmed: () => {},
+		});
+		retryKa.onTurnEnd({ sessionKey: "s3", model: heliumModel, promptTokens: 200_000 });
+		retryKa.onBackgroundRuns(1);
+		await retryClock.advance(120_000);
+		expect(failCalls).toBe(2);
+	});
+
+	test("pingSession warms without mutating lastMessageId/syncedCount and serializes cleanly when a real turn arrives mid-ping", async () => {
+		kaTmpDir = mkdtempSync(join(tmpdir(), "agy-acp-keepalive-"));
+		const fakeAgent = join(kaTmpDir, "fake-keepalive.mjs");
+		writeFileSync(
+			fakeAgent,
+			`
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let activePingTimer = null;
+let activePingId = null;
+let pingCount = 0;
+
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: "fake-agy", version: "1.6.2" },
+        agentCapabilities: {
+          mcpCapabilities: { http: true },
+          sessionCapabilities: { resume: {}, fork: {} },
+          _meta: { antigravity: { systemPrompt: { append: true }, turnUsage: true } },
+        },
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/new") {
+    const mcp = msg.params?.mcpServers?.[0];
+    if (mcp) {
+      await fetch(mcp.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", Authorization: mcp.headers[0].value },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }).catch(() => {});
+    }
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: "ka-acp-1",
+        configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "gemini-helium", options: [{ value: "gemini-helium", name: "Helium" }] }],
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/fork") {
+    const mcp = msg.params?.mcpServers?.[0];
+    if (mcp) {
+      await fetch(mcp.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", Authorization: mcp.headers[0].value },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }).catch(() => {});
+    }
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: "forked-" + (msg.params?._meta?.jetbrains?.air?.fork?.messageId || "none"),
+        configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "gemini-helium", options: [{ value: "gemini-helium", name: "Helium" }] }],
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/cancel") {
+    if (activePingTimer && activePingId !== null) {
+      clearTimeout(activePingTimer);
+      activePingTimer = null;
+      const cid = activePingId;
+      activePingId = null;
+      send({ jsonrpc: "2.0", id: cid, result: { stopReason: "cancelled" } });
+    }
+    return;
+  }
+  if (msg.method === "session/close") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    const text = (msg.params.prompt || []).map((b) => b.text || "").join("");
+    if (text.includes("Cache keepalive ping")) {
+      pingCount += 1;
+      if (pingCount === 2) {
+        // Slow second ping to test mid-ping cancellation race when a real prompt arrives!
+        activePingId = msg.id;
+        activePingTimer = setTimeout(() => {
+          activePingTimer = null;
+          activePingId = null;
+          send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+        }, 500);
+        return;
+      }
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "usage_update",
+            used: 202_312,
+            size: 1_048_576,
+            _meta: { antigravity: { turnUsage: { inputTokens: 2300, outputTokens: 12, cachedReadTokens: 200_000, cachedWriteTokens: 0, thoughtTokens: 6, totalTokens: 202_312 } } },
+          },
+        },
+      });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", messageId: "step-ping-999", content: { type: "text", text: "ok" } } } });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: "usage_update",
+          used: 200_000,
+          size: 1_048_576,
+          _meta: { antigravity: { turnUsage: { inputTokens: 200_000, outputTokens: 40, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 10, totalTokens: 200_040 } } },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", messageId: "step-real-10", content: { type: "text", text: "real:" + sid + ":" + text } } } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+		);
+
+		let savedRecord: any;
+		kaManager = new AgyAcpManager({
+			clientFactory: (opts) => new AcpClient({ ...opts, binary: process.execPath, args: [fakeAgent] }),
+			onBindingSaved: (rec) => {
+				savedRecord = rec;
+			},
+		});
+
+		const t1 = await kaManager
+			.streamSimple(
+				heliumModel,
+				normalizeContext({ systemPrompt: "Sys", tools: SAMPLE_TOOLS, messages: [{ role: "user", content: "Turn 1", timestamp: 1 }] }),
+				{ sessionId: "pi-ka-1" },
+			)
+			.result();
+		expect(savedRecord?.lastMessageId).toBe("step-real-10");
+		expect(kaManager.getSnapshot("pi-ka-1").lastContextUsed).toBe(200_000);
+
+		// Model mismatch returns terminal without touching ACP
+		expect(await kaManager.pingSession("pi-ka-1", neonModel)).toEqual({ kind: "terminal" });
+		expect(kaManager.getSnapshot("pi-ka-1").lastTurnOk).toBe(true);
+		expect(kaManager.getSnapshot("pi-ka-1").lastRequestAt).toBeGreaterThan(0);
+
+		// Ping #1 succeeds with 98.9% cache hit and must NOT overwrite lastMessageId
+		const ping1 = await kaManager.pingSession("pi-ka-1", heliumModel);
+		expect(ping1.kind).toBe("hit");
+		if (ping1.kind === "hit") {
+			expect(ping1.usage.cacheRead).toBe(200_000);
+			expect(ping1.usage.cost.total).toBeGreaterThan(0);
+		}
+		expect(savedRecord?.lastMessageId).toBe("step-real-10");
+
+		// Ping #2 is slow -> real Turn 2 arrives mid-ping -> must cancel ping cleanly and finish on same session!
+		const slowPingPromise = kaManager.pingSession("pi-ka-1", heliumModel);
+		await new Promise((r) => setTimeout(r, 20));
+		const t2 = await kaManager
+			.streamSimple(
+				heliumModel,
+				normalizeContext({
+					systemPrompt: "Sys",
+					tools: SAMPLE_TOOLS,
+					messages: [{ role: "user", content: "Turn 1", timestamp: 1 }, t1, { role: "user", content: "Turn 2", timestamp: 2 }],
+				}),
+				{ sessionId: "pi-ka-1" },
+			)
+			.result();
+		const slowPingRes = await slowPingPromise;
+		expect(slowPingRes).toEqual({ kind: "cancelled" });
+		expect(t2.stopReason).toBe("stop");
+		expect((t2.content.find((b) => b.type === "text") as any).text).toBe("real:ka-acp-1:Turn 2");
+		// Verify AGY_KEEPALIVE_PROMPT constant stays non-empty
+		expect(AGY_KEEPALIVE_PROMPT).toContain("ok");
+	});
+
+	test("pingSession treats omitted turnUsage as miss and quota/refusal as terminal", async () => {
+		kaTmpDir = mkdtempSync(join(tmpdir(), "agy-acp-ka-term-"));
+		const fakeAgent = join(kaTmpDir, "fake-ka-term.mjs");
+		writeFileSync(
+			fakeAgent,
+			`
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let pingNo = 0;
+
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: "fake-agy", version: "1.6.2" },
+        agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } },
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/new") {
+    const mcp = msg.params?.mcpServers?.[0];
+    if (mcp) {
+      await fetch(mcp.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", Authorization: mcp.headers[0].value },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }).catch(() => {});
+    }
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: "ka-term-1",
+        configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "gemini-helium", options: [{ value: "gemini-helium", name: "Helium" }] }],
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/close") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const text = (msg.params.prompt || []).map((b) => b.text || "").join("");
+    if (text.includes("Cache keepalive ping")) {
+      pingNo += 1;
+      if (pingNo === 1) {
+        // Cumulative result.usage WITHOUT turnUsage must return miss, never fake hit
+        send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 200_000, cachedReadTokens: 1_000_000, outputTokens: 10, totalTokens: 200_010 } } });
+        return;
+      }
+      // Refusal / quota error must return terminal
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "refusal", error: { message: "5-hour usage limit reached" } } });
+      return;
+    }
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: "step-1", content: { type: "text", text: "ok" } } } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+		);
+		kaManager = new AgyAcpManager({
+			clientFactory: (opts) => new AcpClient({ ...opts, binary: process.execPath, args: [fakeAgent] }),
+		});
+		await kaManager
+			.streamSimple(
+				heliumModel,
+				normalizeContext({ systemPrompt: "Sys", tools: SAMPLE_TOOLS, messages: [{ role: "user", content: "Turn 1", timestamp: 1 }] }),
+				{ sessionId: "pi-ka-term" },
+			)
+			.result();
+		const r1 = await kaManager.pingSession("pi-ka-term", heliumModel);
+		expect(r1.kind).toBe("miss");
+		const r2 = await kaManager.pingSession("pi-ka-term", heliumModel);
+		expect(r2).toEqual({ kind: "terminal" });
 	});
 });
