@@ -133,8 +133,6 @@ Config-level (`config-skills/` → `~/.config/agents/skills/`):
 plus external skills adapted for pi (author-prefixed):
 `c-sqr` (cursor — strict quality review), `mat-design` / `mat-tdd` (matt pocock), `dm-antislop` (dmmulroy).
 Mnemonic: `c-` cursor, `mat-` matt, `dm-` dmmulroy.
-`find-skills` and `userinterface-wiki` live in `~/.agents/skills/`; they are not part of this repo
-and `install.sh` does not create them.
 
 ### Settings
 - Default provider/model: `anthropic` / `claude-opus-5-5` (thinking high)
