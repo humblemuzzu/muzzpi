@@ -348,7 +348,7 @@ class BridgeRouteImpl implements McpBridgeRoute {
 				content: [
 					{
 						type: "text",
-						text: `STILL RUNNING: Pi tool "${entry.name}" (callId: ${entry.id}) is still running. Call Pi's "${POLL_TOOL_NAME}" tool on MCP server "${MCP_BRIDGE_NAME}" with {"callId":"${entry.id}"} to keep waiting.`,
+						text: `STILL RUNNING: Pi tool "${entry.name}" (callId: ${entry.id}) is still running. Call "${POLL_TOOL_NAME}" on the active Pi MCP server (${MCP_BRIDGE_NAME} or ${MCP_BRIDGE_NAME}_<hash>) with {"callId":"${entry.id}"} to keep waiting.`,
 					},
 				],
 			};
@@ -396,7 +396,7 @@ class BridgeRouteImpl implements McpBridgeRoute {
 			content: [
 				{
 					type: "text",
-					text: `STILL RUNNING: Pi tool "${toolName}" (callId: ${id}) is still executing in Pi. Call Pi's "${POLL_TOOL_NAME}" tool on MCP server "${MCP_BRIDGE_NAME}" with {"callId":"${id}"} to wait for its result.`,
+					text: `STILL RUNNING: Pi tool "${toolName}" (callId: ${id}) is still executing in Pi. Call "${POLL_TOOL_NAME}" on the active Pi MCP server (${MCP_BRIDGE_NAME} or ${MCP_BRIDGE_NAME}_<hash>) with {"callId":"${id}"} to wait for its result.`,
 				},
 			],
 		};
@@ -613,7 +613,7 @@ export class PiMcpBridge {
 					capabilities: { tools: {} },
 					serverInfo: { name: "muzzpi-tools", version: "1.0.0" },
 					instructions:
-						'Prefer calling Pi tools on MCP server "pi" so Pi executes files, edits, shell commands, codemode scripts, and subagents natively.',
+						'Prefer calling Pi tools on this Pi MCP server (pi or pi_<hash>) so Pi executes files, edits, shell commands, codemode scripts, and subagents natively.',
 				},
 			});
 			return;

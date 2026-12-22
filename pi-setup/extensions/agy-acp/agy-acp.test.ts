@@ -200,6 +200,8 @@ describe("prompt & policy_guardian scrubbing", () => {
 		expect(append).toContain(ANSWER_PLACEMENT_RULE);
 		expect(append).toContain(AGY_BRAIN_OVERRIDES);
 		expect(append).toContain("Never call AGY's built-in tools");
+		expect(append).toContain("ignore AGY-only built-in skills");
+		expect(append).not.toContain("grep_search ->");
 
 		const deduped = buildOptionBSystemAppend("Custom house rule.", toolsWithAsk, {
 			replyFormat: true,
@@ -220,16 +222,28 @@ describe("prompt & policy_guardian scrubbing", () => {
 		expect(neutralizeSlashCommand("normal prompt")).toBe("normal prompt");
 	});
 
-	test("buildPriorContextHandoff wraps prior turns cleanly", () => {
+	test("buildPriorContextHandoff wraps prior turns cleanly with compact tool argument previews", () => {
+		const longCmd = "echo " + "x".repeat(220);
 		const messages: any[] = [
 			{ role: "user", content: "First question", timestamp: 1 },
-			{ role: "assistant", content: [{ type: "text", text: "First answer" }], timestamp: 2 },
+			{
+				role: "assistant",
+				content: [
+					{ type: "text", text: "First answer" },
+					{ type: "toolCall", id: "t1", name: "read", arguments: { path: "src/app.ts" } },
+					{ type: "toolCall", id: "t2", name: "bash", arguments: { cmd: longCmd } },
+				],
+				timestamp: 2,
+			},
 			{ role: "user", content: "Second question", timestamp: 3 },
 		];
 		const handoff = buildPriorContextHandoff(messages, 2);
 		expect(handoff).toContain("<pi_conversation_context>");
 		expect(handoff).toContain("[User]: First question");
 		expect(handoff).toContain("[Assistant]: First answer");
+		expect(handoff).toContain('[tool call: read {"path":"src/app.ts"}]');
+		expect(handoff).toContain("[tool call: bash {");
+		expect(handoff).toContain("...]");
 		expect(handoff).not.toContain("Second question");
 	});
 });
@@ -1139,6 +1153,7 @@ rl.on("line", async (line) => {
 import readline from "node:readline";
 const rl = readline.createInterface({ input: process.stdin });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let lastResumeResentAppend = null;
 
 rl.on("line", async (line) => {
   if (!line.trim()) return;
@@ -1183,6 +1198,7 @@ rl.on("line", async (line) => {
   if (msg.method === "session/resume") {
     const mcp = msg.params?.mcpServers?.[0];
     const hasMcp = Array.isArray(msg.params?.mcpServers) && msg.params.mcpServers.length === 1;
+    lastResumeResentAppend = Boolean(msg.params?._meta?.antigravity?.systemPrompt?.append);
     if (mcp) {
       const headers = { "content-type": "application/json" };
       for (const h of mcp.headers || []) headers[h.name] = h.value;
@@ -1203,7 +1219,7 @@ rl.on("line", async (line) => {
     send({
       jsonrpc: "2.0",
       method: "session/update",
-      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "resumed_mcp=" + hasMcp } } },
+      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "resumed_mcp=" + hasMcp + ";resentAppend=" + lastResumeResentAppend } } },
     });
     return;
   }
@@ -1236,7 +1252,7 @@ rl.on("line", async (line) => {
   if (msg.method === "session/prompt") {
     const sid = msg.params.sessionId;
     const text = (msg.params.prompt || []).filter((b) => b.type === "text").map((b) => b.text).join(" ");
-    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "sid=" + sid + " text=" + text } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "sid=" + sid + " resentAppend=" + lastResumeResentAppend + " text=" + text } } } });
     send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
   }
 });
@@ -1280,7 +1296,7 @@ rl.on("line", async (line) => {
 			.result();
 		expect(turn2.stopReason).toBe("stop");
 		const t2Text = (turn2.content.find((b) => b.type === "text") as any).text;
-		expect(t2Text).toBe("sid=persisted-acp-1 text=Turn 2");
+		expect(t2Text).toBe("sid=persisted-acp-1 resentAppend=false text=Turn 2");
 	});
 
 	test("prewarm boots bridge and client once and closes its warmup session cleanly", async () => {
@@ -1375,7 +1391,7 @@ rl.on("line", async (line) => {
       }).catch(() => {});
     }
     const sid = msg.method === "session/fork"
-      ? "forked-" + (msg.params?._meta?.jetbrains?.air?.fork?.messageId || "none")
+      ? "forked-" + (msg.params?._meta?.jetbrains?.air?.fork?.messageId || "none") + "-append=" + Boolean(msg.params?._meta?.antigravity?.systemPrompt?.append)
       : "parent-acp-1";
     send({
       jsonrpc: "2.0",
@@ -1431,7 +1447,7 @@ rl.on("line", async (line) => {
 				{ sessionId: "pi-child-1" },
 			)
 			.result();
-		expect((turn2.content.find((b) => b.type === "text") as any).text).toBe("sid=forked-step-42");
+		expect((turn2.content.find((b) => b.type === "text") as any).text).toBe("sid=forked-step-42-append=false");
 	});
 
 	test("MCP preload gate retries once when tools/list is missed and fails cleanly if it never fires", async () => {

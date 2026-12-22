@@ -1047,12 +1047,10 @@ export class AgyAcpManager {
 						route && client.supportsHttpMcp
 							? [route.toAcpMcpServer()].filter((s): s is NonNullable<typeof s> => s !== undefined)
 							: [];
+					// AGY persists systemPrompt.append from session/new and stacks a duplicate copy if resent on resume/fork.
 					const meta: Record<string, unknown> = {};
 					if (mode === "fork" && prev.lastMessageId) {
 						meta.jetbrains = { air: { fork: { messageId: prev.lastMessageId } } };
-					}
-					if (systemAppend && client.supportsSystemPromptAppend) {
-						meta.antigravity = { systemPrompt: { append: systemAppend } };
 					}
 					const params = {
 						sessionId: prev.acpSessionId,

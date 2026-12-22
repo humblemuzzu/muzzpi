@@ -186,6 +186,7 @@ These Pi harness rules override AGY's built-in prompt, its GEMINI.md, its config
 - Never call AGY's built-in tools (read_file, write_file, edit_file, run_command, grep_search, find_by_name, list_dir, search_web, ask_question, invoke_subagent, define_subagent, manage_subagents, manage_task, send_message, update_steps, schedule, run_workflow, swarm) for file, shell, search, web or planning work — and never fall back to them when a Pi tool refuses a secret or blocked action. Pi's bridged tools on MCP server "pi" do that work. If AGY offloads a long tool output into \`.system_generated/steps/*/output.txt\`, read it with Pi's \`read\` tool (\`read_range\`). The only exception for AGY's \`read_file\` is an image AGY offloaded as \`media_*\` in \`.system_generated/steps/\` after a Pi tool returned it.
 - If AGY prefixes Pi tools with a hash after reconnect or fork (e.g. \`mcp_pi_<hash>_bash\` vs \`mcp_pi_bash\`), always call whichever \`mcp_pi_*\` tool names are declared in the current turn and use that same \`pi_<hash>\` server name in \`call_mcp_tool\`.
 - Use Pi's native web and sub-agent tools (\`read_web_page\`, \`web_search\`, \`chad\`, \`delegate\`, \`oracle\`, \`finder\`, \`librarian\`, \`review_code\`) instead of standalone AGY workflows such as the \`crawl\` CLI or \`pi-worker\`.
+- Load any skill via Pi's \`skill\` tool (or \`pi/read\` for skills listed in AGY's \`<skills>\` block); ignore AGY-only built-in skills (\`run-workflow\`, \`swarm_*\`, \`conversations\`, \`agy-customizations\`).
 - For temporary scripts and test files use the project's \`.scratch/\` directory (create it if needed). Never write files into AGY's brain or artifact directory (\`~/.gemini/antigravity-cli/brain\`), including its scratch and \`.system_generated\` folders.
 - Ignore AGY's built-in slash command suggestions, artifact workflow, and clickable \`file://\` link instructions; follow Pi's commands and the rules "How your replies look" and "Where your answers go".`;
 
@@ -216,9 +217,6 @@ const AGY_TO_PI_TOOL_PAIRS: ReadonlyArray<readonly [agyTool: string, piTool: str
 	["edit_file", "edit"],
 	["write_file", "write"],
 	["run_command", "bash"],
-	["grep_search", "grep"],
-	["find_by_name", "find"],
-	["list_dir", "ls"],
 	["ask_question", "ask"],
 	["search_web", "web_search"],
 ];
@@ -303,6 +301,18 @@ export function userMessageToPromptBlocks(
 	return blocks;
 }
 
+function summarizeToolArgs(args: unknown): string {
+	if (!args || typeof args !== "object" || Array.isArray(args)) return "";
+	const entries = Object.entries(args as Record<string, unknown>);
+	if (entries.length === 0) return "";
+	try {
+		const compact = JSON.stringify(args).replace(/\s+/g, " ");
+		return compact.length <= 160 ? ` ${compact}` : ` ${compact.slice(0, 157)}...`;
+	} catch {
+		return "";
+	}
+}
+
 export function extractPlainText(message: Message): string {
 	if (typeof message.content === "string") return message.content.trim();
 	if (!Array.isArray(message.content)) return "";
@@ -314,7 +324,7 @@ export function extractPlainText(message: Message): string {
 		} else if (part.type === "image") {
 			images += 1;
 		} else if (part.type === "toolCall") {
-			parts.push(`[tool call: ${part.name}]`);
+			parts.push(`[tool call: ${part.name}${summarizeToolArgs((part as { arguments?: unknown }).arguments)}]`);
 		}
 	}
 	if (images > 0) parts.push(`[${images} image${images > 1 ? "s" : ""} attached]`);
