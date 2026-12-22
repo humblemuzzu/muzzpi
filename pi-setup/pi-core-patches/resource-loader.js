@@ -546,7 +546,7 @@ export class DefaultResourceLoader {
         return extensionsResult;
     }
     resolveExtensionLoadPath(path) {
-        return isSyntheticPath(path) ? path : resolvePath(path, this.cwd, { normalizeUnicodeSpaces: true });
+        return isSyntheticPath(path) ? path : resolvePath(path, this.cwd);
     }
     getExtensionPathKey(path) {
         return getResourcePathKey(this.resolveExtensionLoadPath(path));

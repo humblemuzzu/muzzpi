@@ -12,6 +12,48 @@ file would have silently reverted an upstream feature or fix.
 
 ---
 
+## 1.11.0 (2026-12-22) — from 1.10.0, two core patches, four speed shas, and three Fireworks rows moved to overrides
+
+**Patch drift (registry tarballs, stock 1.10.0 vs 1.11.0):** five core patch files byte-identical. `resource-loader.js`
+(removed `{ normalizeUnicodeSpaces: true }` from `resolveExtensionLoadPath`) and `session-manager.js` (added
+`sessionNameCache` on `SessionManager`) both three-way merged cleanly (`diff3 -m`, 0 conflicts), our hunks untouched.
+`base-version` bumped to `1.11.0`.
+
+**Text patches (`text-patches.mjs`):** seven of eleven fit unchanged. Four drifted in stock sha256:
+- `single-clone-model-refresh` (pi-ai `models.js`) and `native-extension-load` (`core/extensions/loader.js`): anchors
+  unchanged, new stock sha256s only.
+- `tool-row-result` (`interactive-mode.js`): upstream replaced `this.renderSessionEntries(...)` with
+  `this.renderKeptEntriesBelowNotice(..., tokensBefore)` in both compaction handlers; `from` anchors and stock sha256
+  updated (the unused helper method stays untouched; 0 call sites remain after patching).
+- `tool-groups` (`tool-execution.js`): upstream added `selfLines` caching for self-rendered tool rows; updated stock
+  sha256 and keyed `selfLines` on `suppressLeadingSpacer` so switching `/view` modes cannot return a stale leading blank
+  line when `contentLines` keeps the same identity (verified live: flipping without `invalidate()` changed 3 → 2 lines).
+
+**Bundle & pi-tui:** `UPSTREAM.tag` bumped to `v1.11.0`; `recipeSha256` and `esbuild` 0.28.2 byte-identical.
+`bundle-fidelity.mjs 1.11.0`: 87/93 files byte-identical, the 6 diffs from npm dependency drift. `pi-tui/dist/utils.js`
+only bumped `WIDTH_CACHE_SIZE` 512 → 4096; width patch and `withFastPath` applied cleanly (`width-fast-path.test.ts` 3/3).
+`box.js` dropped `bgSample` (safe: `interactive-mode.js` calls `ui.invalidate()` in `onThemeChange`); `LabeledEditor`
+only calls `super.handleInput`/`handleMouse`/`render`, unaffected by `editor.js` refactors.
+
+**Catalog (`models.json`, `model-scopes.json`):** pi 1.11.0 now ships `accounts/fireworks/models/deepseek-v4p1-flash-1214`,
+`accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast`, and `accounts/fireworks/models/minimax-m4` natively.
+Moved all three from `providers.fireworks.models` to `modelOverrides` (short names preserved: `deepseek-flash-UF✨`,
+`deepseek-flash-1214`, `minimax-m4`), verified live via `modelRuntime.getModel` (now inherits 384k/262k `maxTokens`,
+`forceAdaptiveThinking`, `allowEmptySignature`, and `inputLimits`). Removed three deleted `opencode-go` ids from
+`model-scopes.json` (`muse-ember-1.1-free`, `muse-spark-1.2-contributor`, `muse-spark-1.3-contributor`); 0 dead scope
+entries remain. Both configs synced to `~/.pi/agent/`.
+
+**Verified:** staged in `/tmp/pi-1.11.0-prefix` first (verify 28/28, `bundle-fidelity` 87/93, smoke `UPDATE_OK`), then
+`update-pi.sh 1.11.0` (verify 28/28, smoke `UPDATE_OK`; Anthropic OAuth canary hit the org's pre-existing 403
+`oauth_not_allowed`). Restored 1.10.0 bundle chunks alongside 1.11.0's with `cp -Rn`. Live checks: `codemode` +
+`tools.read`, lazy MCP `api("mcp__cloudflare_docs")`, `verify-patches.sh` 28/28 after config sync. Suites: `tools`
+2,578 pass / 35 skip / 1 known fail (`image-budget.test.ts`: no enabled `anthropic/` model; split across the timed-out
+run's 1,431 pass + remaining 34 `lib/` files' 1,147 pass), other extensions 480 pass / 0 fail (`focus`, `nexus`,
+`agy-acp`, `deepseek-peak`, `editor`, `goal`, `guardrails`, `ideas`, `local-model`, `stats`, `agents-ui`).
+Backup: `~/pi-update-backup-1.10.0-20261222-154141`.
+
+---
+
 ## Startup speed pass (2026-12-17) — on 1.10.0, four speed patches and two extension fixes
 
 **Measured** (`port-harness/perf-baseline.ts 9`, medians): parent wall 255 → 205 ms (pi main 135 → 86, extensions

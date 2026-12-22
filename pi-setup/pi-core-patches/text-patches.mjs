@@ -730,7 +730,7 @@ export const PATCHES = [
 		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
 		package: "@earendil-works/pi-coding-agent",
 		file: "dist/modes/interactive/interactive-mode.js",
-		stock: "68afc9835bcebaf433b56222ac8ee5f6405312140b4bf13576c56a0ba786607f",
+		stock: "8122e534ea881666df0c9f4451fb9c5bf65c7455f5c4ec6b0fe3c937fcbd100a",
 		edits: [
 			[
 				'import { ToolExecutionComponent } from "./components/tool-execution.js";',
@@ -773,11 +773,11 @@ export const PATCHES = [
 				`                if (component) {\n                    component.updateResult({ content: message.content, details: message.details, isError: message.isError }); // ${MARK}\n                    renderedPendingTools.delete(message.toolCallId);\n                }`,
 			],
 			[
-				"                else if (event.entry.type === \"compaction\") {\n                    const entries = this.sessionManager.buildContextEntries();\n                    if (entries[0]?.id !== event.entry.id)\n                        break;\n                    this.chatContainer.clear();\n                    const branch = this.sessionManager.getBranch();\n                    const compactionIndex = branch.findIndex((entry) => entry.id === event.entry.id);\n                    const entriesAfterCompaction = new Set(branch.slice(compactionIndex + 1).map((entry) => entry.id));\n                    const retainedEntries = entries.slice(1);\n                    this.renderSessionEntries(retainedEntries.filter((entry) => !entriesAfterCompaction.has(entry.id)));\n                    this.addMessageToChat(createCompactionSummaryMessage(event.entry.summary, event.entry.tokensBefore, event.entry.timestamp));\n                    if (event.entry.usage) {\n                        this.addCompactionCostNotice({\n                            type: \"compaction_cost\",\n                            kind: \"compaction\",\n                            usage: event.entry.usage,\n                        });\n                    }\n                    this.renderSessionEntries(retainedEntries.filter((entry) => entriesAfterCompaction.has(entry.id)));\n                    for (const entryId of entriesAfterCompaction)\n                        this.entriesRenderedByBoundaryCompaction.add(entryId);\n                    this.footer.invalidate();\n                    this.ui.requestRender();\n                }",
+				"                else if (event.entry.type === \"compaction\") {\n                    const entries = this.sessionManager.buildContextEntries();\n                    if (entries[0]?.id !== event.entry.id)\n                        break;\n                    this.chatContainer.clear();\n                    const branch = this.sessionManager.getBranch();\n                    const compactionIndex = branch.findIndex((entry) => entry.id === event.entry.id);\n                    const entriesAfterCompaction = new Set(branch.slice(compactionIndex + 1).map((entry) => entry.id));\n                    const retainedEntries = entries.slice(1);\n                    this.renderKeptEntriesBelowNotice(retainedEntries.filter((entry) => !entriesAfterCompaction.has(entry.id)), event.entry.tokensBefore);\n                    this.addMessageToChat(createCompactionSummaryMessage(event.entry.summary, event.entry.tokensBefore, event.entry.timestamp));\n                    if (event.entry.usage) {\n                        this.addCompactionCostNotice({\n                            type: \"compaction_cost\",\n                            kind: \"compaction\",\n                            usage: event.entry.usage,\n                        });\n                    }\n                    this.renderSessionEntries(retainedEntries.filter((entry) => entriesAfterCompaction.has(entry.id)));\n                    for (const entryId of entriesAfterCompaction)\n                        this.entriesRenderedByBoundaryCompaction.add(entryId);\n                    this.footer.invalidate();\n                    this.ui.requestRender();\n                }",
 				`                else if (event.entry.type === "compaction") { // ${MARK}: keep pre-compaction transcript in scrollback\n                    const entries = this.sessionManager.buildContextEntries();\n                    if (entries[0]?.id !== event.entry.id)\n                        break;\n                    const branch = this.sessionManager.getBranch();\n                    const compactionIndex = branch.findIndex((entry) => entry.id === event.entry.id);\n                    const entriesAfterCompaction = compactionIndex >= 0 ? branch.slice(compactionIndex + 1) : [];\n                    if (entriesAfterCompaction.length === 0) {\n                        this.addMessageToChat(createCompactionSummaryMessage(event.entry.summary, event.entry.tokensBefore, event.entry.timestamp));\n                        if (event.entry.usage) {\n                            this.addCompactionCostNotice({\n                                type: "compaction_cost",\n                                kind: "compaction",\n                                usage: event.entry.usage,\n                            });\n                        }\n                    }\n                    else {\n                        this.chatContainer.clear();\n                        this.renderSessionEntries(branch);\n                        for (const entry of entriesAfterCompaction)\n                            this.entriesRenderedByBoundaryCompaction.add(entry.id);\n                    }\n                    this.footer.invalidate();\n                    this.ui.requestRender();\n                }`,
 			],
 			[
-				"                    this.chatContainer.clear();\n                    // The latest compaction is prepended for model context; append it below at its chronological position.\n                    this.renderSessionEntries(entries.slice(1));\n                    this.addMessageToChat(createCompactionSummaryMessage(event.result.summary, event.result.tokensBefore, new Date().toISOString()));",
+				"                    this.chatContainer.clear();\n                    // The latest compaction is prepended for model context; append it below at its chronological position.\n                    this.renderKeptEntriesBelowNotice(entries.slice(1), event.result.tokensBefore);\n                    this.addMessageToChat(createCompactionSummaryMessage(event.result.summary, event.result.tokensBefore, new Date().toISOString()));",
 				`                    // ${MARK}: keep pre-compaction transcript in scrollback; append the compaction divider in place\n                    this.addMessageToChat(createCompactionSummaryMessage(event.result.summary, event.result.tokensBefore, new Date().toISOString()));`,
 			],
 			[
@@ -796,7 +796,7 @@ export const PATCHES = [
 		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
 		package: "@earendil-works/pi-coding-agent",
 		file: "dist/modes/interactive/components/tool-execution.js",
-		stock: "d3a8bafd64d526ad1ace264b0d6e75a7fe099c1ad9ac0ccbd9eb8845235a29c9",
+		stock: "65c272565a10118f610b1e40ac6125262cacc08c35fcaaf481fa8b91a36837ee",
 		edits: [
 			[
 				'import { Box, Container, getCapabilities, Image, MouseRegion, Spacer, Text, } from "@earendil-works/pi-tui";',
@@ -807,8 +807,16 @@ export const PATCHES = [
 				`    hideComponent = false;\n    suppressLeadingSpacer = false; // ${MARK}`,
 			],
 			[
+				"            if (this.imageComponents.length === 0 && this.selfLines?.source === contentLines)",
+				`            if (this.imageComponents.length === 0 && this.selfLines?.source === contentLines && this.selfLines.suppressLeadingSpacer === this.suppressLeadingSpacer) // ${MARK}`,
+			],
+			[
 				"            if (contentLines.length > 0) {\n                lines.push(\"\");\n                // Append in a loop: spreading hundreds of thousands of wrapped lines exceeds V8's argument limit.\n                for (const line of contentLines)\n                    lines.push(line);\n            }",
 				`            if (contentLines.length > 0) {\n                if (!this.suppressLeadingSpacer) // ${MARK}\n                    lines.push("");\n                for (const line of contentLines)\n                    lines.push(line);\n            }`,
+			],
+			[
+				"            this.selfLines = this.imageComponents.length === 0 ? { source: contentLines, lines } : undefined;",
+				`            this.selfLines = this.imageComponents.length === 0 ? { source: contentLines, suppressLeadingSpacer: this.suppressLeadingSpacer, lines } : undefined; // ${MARK}`,
 			],
 			[
 				"    handleMouse(event) {\n        if (!this.hasRendererDefinition() || this.getRenderShell() !== \"self\")\n            return super.handleMouse(event);\n        if (event.y <= 0 || event.y > this.selfRenderHeight)\n            return undefined;\n        return this.selfRenderContainer.handleMouse({\n            ...event,\n            y: event.y - 1,\n            height: this.selfRenderHeight,\n        });\n    }",
@@ -902,7 +910,7 @@ export const PATCHES = [
 		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
 		package: "@earendil-works/pi-ai",
 		file: "dist/models.js",
-		stock: "9ae4c0e59640369a510d9c88875808db3bf0502719c490848a5f5f0dd5197ee5",
+		stock: "62809e06b4c74bac0906e24320a9947d46effa44dc5ec0708b720c7634afc39e",
 		edits: [
 			[
 				'stored: stored ? withKnownModelTypes(structuredClone(stored)) : undefined,',
@@ -916,7 +924,7 @@ export const PATCHES = [
 		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
 		package: "@earendil-works/pi-coding-agent",
 		file: "dist/core/extensions/loader.js",
-		stock: "2e70ac3372a837139221b994a99e8430e5ef36efc3dc3b8d21de1fe186bbc461",
+		stock: "347bbc437415c32e82d7da4f5bdfc9ae54fb333bc602d72566b98d6b37dfb784",
 		edits: [
 			[
 				'import { fileURLToPath } from "node:url";',
