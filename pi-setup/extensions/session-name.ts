@@ -2,7 +2,7 @@
  * auto session naming — generates a short title from the first user message.
  *
  * fires on the `input` event so the name appears while the agent is still
- * thinking. uses DeepSeek Flash (thinking off) for speed and cost, through
+ * thinking. uses OpenCode Go DeepSeek Flash 1214 (thinking off) for speed and cost, through
  * pi's own model registry; only names the session once.
  */
 
@@ -11,7 +11,7 @@ import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-age
 import { makeScrubber } from "./tools/lib/psst";
 import { SUB_AGENT_TOOLS_ENV } from "./tools/lib/sub-agent-prompt";
 
-const NAMING_MODEL = { provider: "deepseek", id: "deepseek-flash" } as const;
+const NAMING_MODEL = { provider: "opencode-go", id: "deepseek-v4.1-flash" } as const;
 const MAX_TITLE_CHARS = 80;
 
 export default function (pi: ExtensionAPI) {
@@ -49,7 +49,7 @@ export default function (pi: ExtensionAPI) {
 	});
 }
 
-/** DeepSeek Flash when its key is set, else the main session's model. */
+/** OpenCode Go DeepSeek Flash 1214 when its key is set, else the main session's model. */
 function namingModel(ctx: ExtensionContext): Model<Api> | undefined {
 	const flash = ctx.modelRegistry.find(NAMING_MODEL.provider, NAMING_MODEL.id);
 	return flash && ctx.modelRegistry.hasConfiguredAuth(flash) ? flash : ctx.model;

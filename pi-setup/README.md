@@ -44,7 +44,7 @@ there is no "present but disabled" state: to disable one, delete it or move it o
 | `system-prompt.ts` | Injects the full Amp system prompt with runtime template vars (parent sessions); a sub-agent instead gets a short generated prompt naming exactly its own `--tools` allowlist |
 | `anthropic-sub.ts` | Keeps Claude Max requests billed to the plan: scrubs the trigger phrases, sets the 1h/5m prompt-cache TTL, explains a refusal |
 | `prompt-cache.ts` | Keeps the Claude prompt cache warm while a turn or a background agent runs, and compacts from the cache |
-| `session-name.ts` | Auto-generates session names from the first message (DeepSeek Flash) |
+| `session-name.ts` | Auto-generates session names from the first message (OpenCode Go DeepSeek Flash 1214) |
 | `stats/` | `/stats` or `Ctrl+Shift+S` — usage analytics over every pi, Claude Code, Codex and OpenCode session on the machine, deduplicated across them: cost, tokens, cache hits and busts, models, tools, sub-agents, projects and commits, work rhythm, and a yearly-review card, with ▲/▼ vs the previous window, `h`/`p`/`o` harness, project and provider filters, a model leaderboard, cache-bust log and context pressure. Costs the harness did not record are priced from pi's own model catalog. `/stats` alone opens a menu; `/stats 7d` opens the view at a range, `/stats export [range]` writes markdown, `/stats budget <usd>` sets a monthly budget with a linear projection, `/stats widget on` shows today's spend under the editor |
 | `focus/` | `/focus`, `Ctrl+Shift+H` — the chat area shows only your prompts and the agent's answers, every prompt searchable |
 | `goal/` | `/goal` and the goal tools — a long-running goal, audited before it is marked done (vendored pi-codex-goal) |

@@ -224,7 +224,7 @@ holds other installers' TypeScript, leave it: `herdr-agent-state.ts` (herdr),
 |---|---|
 | `anthropic-sub.ts` | Claude-plan billing: scrubs trigger phrases, 1h/5m TTL, `PI_ANTHROPIC_PAYLOAD_LOG`. Parent + children |
 | `prompt-cache.ts` | Keep-alive (parent + children) and cache compaction (parent only); `PI_CACHE_COMPACTION_MAX_AGE_SEC` |
-| `session-name.ts` | Auto-names on DeepSeek Flash thinking off (falls back to main model without key) |
+| `session-name.ts` | Auto-names on OpenCode Go DeepSeek Flash 1214 thinking off (falls back to main model without key) |
 | `stats/` | `/stats` (Ctrl+Shift+S). `stats/core/` is vendored from Broski: edit there and run `bun sync-core.ts <broski>` (`core.test.ts` catches drift). Per-harness ledgers in `cache/stats` preserve pruned history — never delete casually; bump `ledger.ts` `VERSION` on parser changes. OpenCode/agy read via `sqlite3` read-only. Never expose to model; widget reads pi's ledger only |
 | `editor/` | Box editor + meta row + `/hud` (Ctrl+Shift+I). Labels take `priority` and `when: "idle"\|"detail"`; values stay plain text, colour only for alerts |
 | `deepseek-peak/` | Editor border clock shown only while DeepSeek is active; `CHINA_HOLIDAYS` (in `stats/core/`) needs each November's notice |

@@ -1,20 +1,21 @@
 {
   "models": {
     "deepseek-flash": { "id": "deepseek/deepseek-flash", "about": "DeepSeek V4.1 Flash, DeepSeek API" },
-    "opencode-flash": { "id": "opencode/deepseek-v4.1-flash", "about": "DeepSeek V4.1 Flash 1214 via OpenCode; plain \"deepseek flash\" means deepseek-flash" },
+    "opencode-flash": { "id": "opencode-go/deepseek-v4.1-flash", "about": "DeepSeek V4.1 Flash 1214 via OpenCode Go; plain \"deepseek flash\" means deepseek-flash" },
+    "opencode-flash-fast": { "id": "opencode-go/deepseek-v4.1-flash-fast", "about": "DeepSeek V4.1 Flash 1214 Fast via OpenCode Go (2x price, limited time)" },
     "deepseek-flash-uf": { "id": "fireworks/accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast", "about": "DeepSeek V4.1 Flash 1214 Ultra-fast via Nexus (Fireworks)" },
     "neon": { "id": "antigravity/gemini-4-neon", "about": "Gemini 4 Neon via Antigravity, thinking low/medium/high/xhigh" },
     "helium": { "id": "antigravity/gemini-helium", "about": "Gemini Helium via Antigravity, thinking low/medium/high/xhigh" },
     "main": { "id": "$main" }
   },
   "agents": {
-    "chad": { "model": "deepseek-flash", "thinking": "high" },
+    "chad": { "model": "opencode-flash", "thinking": "high" },
     "delegate": { "model": "deepseek-flash", "thinking": "high", "followMain": true },
     "oracle": { "model": "deepseek-flash", "thinking": "high", "followMain": true },
     "finder": { "model": "deepseek-flash", "thinking": "high" },
     "librarian": { "model": "deepseek-flash", "thinking": "high" },
     "review_code": { "model": "helium", "thinking": "high", "followMain": true },
-    "read_session": { "model": "deepseek-flash", "thinking": "high" },
-    "read_web_page": { "model": "deepseek-flash", "thinking": "high" }
+    "read_session": { "model": "opencode-flash", "thinking": "high" },
+    "read_web_page": { "model": "opencode-flash", "thinking": "high" }
   }
 }

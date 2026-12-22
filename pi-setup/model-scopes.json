@@ -11,6 +11,7 @@
   ],
   "opencode": [
     "opencode-go/deepseek-v4.1-flash",
+    "opencode-go/deepseek-v4.1-flash-fast",
     "opencode-go/beam-contributor",
     "opencode-go/glm-5.3",
     "opencode-go/glm-5.3-flash",
