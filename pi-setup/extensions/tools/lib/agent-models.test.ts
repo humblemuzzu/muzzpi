@@ -286,9 +286,9 @@ describe("modelViolation: the child must run on exactly what was asked for", () 
 		expect(modelViolation("anthropic/claude-opus-5-5", undefined, shipped)).toContain("not one of the models");
 	});
 
-	test("the shipped list keeps no Claude, OpenRouter or River model", () => {
+	test("the shipped list keeps no Claude or OpenRouter model", () => {
 		for (const { id } of Object.values(shipped.models)) {
-			expect(id).not.toMatch(/^(anthropic|openrouter|river)\//);
+			expect(id).not.toMatch(/^(anthropic|openrouter)\//);
 		}
 	});
 

@@ -316,7 +316,7 @@ test("arguments validate cleanly and aliases normalize", () => {
 	expect(req.maxResults).toBe(50);
 });
 
-const PINNED_TOOL_TEXT_SHA256 = "c799964dae47a956168c3729777cba1f60178ff1d5984ef23ef40194461dcb44";
+const PINNED_TOOL_TEXT_SHA256 = "44b550048d69499686f83429d3f7b254c7d60e938386a8eee035b109525e6cf9";
 
 test("the label, description and parameters in the cached prompt do not change", () => {
 	const t = createWebSearchTool(CONFIG_DEFAULTS, { env: {} }) as any;

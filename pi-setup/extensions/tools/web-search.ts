@@ -311,7 +311,7 @@ export function createWebSearchTool(config: WebSearchExtConfig = CONFIG_DEFAULTS
 		description:
 			"Search the web for information relevant to a research objective.\n\n" +
 			"Use when you need up-to-date or precise documentation. Use `read_web_page` to fetch full content from a " +
-			"specific URL, and `x_search` for posts on X. Providers are tried in turn (Exa, Context.dev, DeepSeek); " +
+			"specific URL. Providers are tried in turn (Exa, Context.dev, DeepSeek); " +
 			"the result ends with the one that answered.\n\n" +
 			'Example: web_search({ objective: "The request fields of the Stripe create-customer API. Prefer Stripe\'s docs.", include_domains: ["stripe.com"] })\n' +
 			'Example: web_search({ objective: "How SvelteKit remote functions work; shipped last month.", search_queries: ["sveltekit remote functions"], freshness: "month" })',

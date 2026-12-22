@@ -904,7 +904,6 @@ rl.on("line", async (line) => {
 			{ name: "create_goal", description: "Create goal", parameters: { type: "object", properties: {} } as any },
 			{ name: "read_github", description: "Read GitHub", parameters: { type: "object", properties: {} } as any },
 			{ name: "oracle", description: "Advisor", parameters: { type: "object", properties: {} } as any },
-			{ name: "x_search", description: "X search", parameters: { type: "object", properties: {} } as any },
 		]);
 		const server = route.toAcpMcpServer()!;
 		const resp = await fetch(server.url, {
@@ -922,7 +921,6 @@ rl.on("line", async (line) => {
 		expect((byName.get("create_goal") as any)._meta).toBeUndefined();
 		expect((byName.get("read_github") as any)._meta).toBeUndefined();
 		expect((byName.get("oracle") as any)._meta).toBeUndefined();
-		expect((byName.get("x_search") as any)._meta).toBeUndefined();
 		await bridge.stop();
 	});
 

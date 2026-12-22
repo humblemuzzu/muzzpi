@@ -8,7 +8,7 @@ config in `ghostty/` (`./install.sh ghostty`), two optional separate herdr setup
 plus standalone `agy/` (`./install.sh agy`) and `opencode/` (`./install.sh opencode`).
 Keep every installer isolated — none touches another's files. `README.md` is the public pitch; keep its numbers true.
 
-- **`agy/` shares nothing with `pi-setup/`:** `agy/rules` and `agy/skills` never name pi or its tools; pi workers live in `agy/workers/` (`--with-workers`). Never extract agy OAuth or repurpose agy as a raw model proxy (Antigravity terms §6); unmodified `agy acp` and `agy -p` are allowed. agy reads public pages only with `crawl` CLI, denies `read_url(*)` / `execute_url(*)` (routing browser work to isolated `chrome-devtools` MCP), and keeps its reply format via rule + `PreInvocation` hook.
+- **`agy/` shares nothing with `pi-setup/`:** `agy/rules` and `agy/skills` never name pi or its tools. Never extract agy OAuth or repurpose agy as a raw model proxy (Antigravity terms §6); unmodified `agy acp` and `agy -p` are allowed. agy reads public pages only with `crawl` CLI, denies `read_url(*)` / `execute_url(*)` (routing browser work to isolated `chrome-devtools` MCP), and keeps its reply format via rule + `PreInvocation` hook.
 - **`opencode/`** uses crawlapi's hosted MCP (OAuth), denies `webfetch` by permission and policy (`explore` re-allows it after user rules), and puts its rule in `instructions` (never global `AGENTS.md`, which blocks `~/.claude/CLAUDE.md`).
 - **`herdr` is opt-in (never wire into `install.sh pi` or `ghostty`):** `ghostty/config` keeps only `config-file = ?herdr-keys`. `herdr/in-ghostty/ghostty-keys` sends `text:\x02c` bytes, so edit it and `herdr-keys.toml` together. The installer merges a `# muzzpi` marked block (never change its `BEGIN` line) and runs `herdr config check` before swapping (herdr drops its whole config on parse error).
 - **Herdr Mac app:** learns pi state from OSC 7501 (`7501;?`); pickers report `blocked` via `ctx.ui.custom`'s `blocked` option; start pi via `zsh -lic` (herdr-core skips `~/.zshrc`); mods are `muzz-*`; merge `layouts/.state/main.json` `nodes` before `layout.set` or user pane sizes reset.
@@ -43,7 +43,6 @@ pi CLI (v1.11.0) — @earendil-works/pi-coding-agent
   ├─ openrouter                       → /login (auth.json)
   ├─ antigravity (agy-acp)            → official `agy acp` (Ultra quota) [DEFAULT]
   ├─ deepseek                         → DEEPSEEK_API_KEY in ~/.zshrc
-  ├─ river                            → RIVER_API_KEY in ~/.zshrc
   ├─ fireworks                        → Nexus CLI key (`nexus login` → /nexus connect): `auto` + direct models
   └─ ollama                           → the Ollama app via /local
 ```
@@ -58,7 +57,7 @@ stays hidden. DeepSeek's `deepseek-flash` always serves its newest release, so i
 needs no update; `models.json` only sets its off-peak cost. pi prices every reply at that one rate, so
 tools' `message_end` hook (`lib/deepseek-cost.ts`, children load it too) re-prices a DeepSeek reply made
 in peak hours at 2× (`deepseek-peak/peak.ts` `priceMultiplierAt`); a direct `modelRegistry` call gets no
-`message_end`, so `read_session` and `/ysk` call `peakPriced` themselves, and so must any new one.
+`message_end`, so `read_session` calls `peakPriced` itself, and so must any new one.
 
 **Fireworks Nexus.** `fireworks/auto` (Nexus Auto; the `models.json` row mirrors `nexus pi`) routes each turn
 to a Fireworks open model or your own Claude/OpenAI; its `thinkingLevelMap` hides `off`/`minimal` (Fireworks
@@ -89,7 +88,7 @@ them into a prompt or drop `anthropic-sub`; `update-pi.sh` runs
 of the main session's plan requests `ttl: "1h"` (+ beta `extended-cache-ttl-2025-04-11`);
 sub-agents keep pi's 5m; a response served from extra usage drops it to 5m. Knobs:
 `PI_PROMPT_CACHE_TTL` / `PI_SUBAGENT_PROMPT_CACHE_TTL` (`5m`|`1h`), `PI_FORCE_PROMPT_CACHING_5M=1`.
-**Never set `PI_CACHE_RETENTION=long`**: it is process-wide and sends DeepSeek, River and OpenRouter
+**Never set `PI_CACHE_RETENTION=long`**: it is process-wide and sends DeepSeek and OpenRouter
 `prompt_cache_retention: "24h"`. `prompt-cache` captures each conversation request after
 `anthropic-sub` and replays it byte for byte: while a turn runs or a background agent is live it
 re-reads the entry (`max_tokens: 1`) at 90% of its TTL (the payload's label or the reply's
@@ -201,7 +200,7 @@ section instead: its first use in a session appends one section update to the ne
 (folded into the cached head on models without mid-conversation system messages).
 **Every server needs a `description`**: it is the line both sections show. `mcp-index.js`
 makes connecting lazy: a server starts when a script names it (whole `__` segments, any
-case, so `cloudflare_docs` never starts `cloudflare`), a discovery
+case, so `alpha_beta` never starts `alpha`), a discovery
 call (`api()` included) or resource tool needs it, or `/mcp` runs; a failed one is retried on the
 next call that needs it. Only `direct`-exposure servers connect at startup.
 Rarely used servers stay in `pi-setup/mcp.json` with `"enabled": false`; `/mcp` turns one on.
@@ -232,9 +231,8 @@ holds other installers' TypeScript, leave it: `herdr-agent-state.ts` (herdr),
 | `local-model.ts` | `/local` (`ollama`) and `/llama` (`llama.cpp`): replaces prompt with bare crib; never widen those two gates |
 | `nexus/` | Fireworks Nexus: `Nexus Auto → <served> · N t/s` footer from `message.responseModel` + `usage.output`; Ultra-fast badge (2-min poll, `NEXUS_ULTRAFAST_STATUS=0` off); `/nexus` (status/models/connect); `/rate` (Signals API). Parent only; `fireworks-nexus` (what `nexus pi` installs) is retired in `install.sh` |
 | `agy-acp/` | Safe-mode `antigravity/*` provider over unmodified `agy acp --disable-telemetry` (no `--agent`/`excludeDefaultComponents`, no token access), Option B loopback MCP bridge (18 eager + lazy + 120s `pi_poll_tool`), 983k ceiling (65,536 reserve), per-turn `session/fork`, background pre-warm, `/agy` + model-aware quota HUD; see `extensions/agy-acp/README.md` |
-| `you-should-know/` | `/ysk` side agent on deepseek-flash; **off until `/ysk on`** |
 | `ideas/` | `<agent dir>/ideas/*.jsonl` is append-only user data (`.md` views regenerated); `cli.js` is herdr's ⌘I popup. Parent only |
-| `focus/` | `/focus` (Ctrl+Shift+H): reads pi-tui's private chat height (`verify-patches.sh` checks it), forwards unowned keys to editor; goal/`/ysk` prompts must build from `tools/lib/injected-prompts.ts`. Parent only |
+| `focus/` | `/focus` (Ctrl+Shift+H): reads pi-tui's private chat height (`verify-patches.sh` checks it), forwards unowned keys to editor; goal prompts must build from `tools/lib/injected-prompts.ts`. Parent only |
 | `goal/` | Vendored pi-codex-goal (`pi-codex-goal` entry type must stay for old sessions); merge upstream via `port-harness/goal-upstream-tests.mjs`; post-stop continuations rewrite once as `context_edit` |
 
 ### guardrails — the comment gate, and where the rules live
@@ -305,16 +303,6 @@ fallback; retries follow `error.retryable`. Agents read page content only throug
 stays for APIs, headers, raw HTML and localhost. **Never route pi's page reads through the crawlapi
 MCP's `scrape`**: pi cuts the middle out of any MCP text over 20 KB and `scrape` sends 48 KB windows,
 and children have no MCP client. The MCP stays for `site` and `account` (`mcp.json` hides `scrape`).
-
-**`x_search` needs the Grok CLI login, never pi's `/login xai`**: that token reaches the proxy with
-API-tier limits and no X tools, and Grok then invents posts. It renews an expiring token by running
-`grok models` (it never writes `~/.grok/auth.json`), must send `x-grok-client-version` (426 without;
-the floor is re-learned from the 426), keeps the relay rules in the user message (sent as
-`instructions`, Grok skipped the tool), and refuses any answer without an X tool call.
-**Grok only lists post ids; the posts load from FxTwitter, then X's embed endpoint** (`lib/x/hydrate.ts`).
-Never make Grok retype posts by default: it streams ~94 tok/s on grok-4.6, so two long posts took
-90 s. X's citations are the ground truth and arrive however little Grok writes. Grok's copy stays
-for `users` and as the fallback when no source loads. A retired model is replaced from `/v1/models`.
 
 **`mpl_render` is codemode-only** (`exposure: "codemode"`, reference in namespace `mpl`); mpl is a
 git dependency pinned by sha in `tools/package.json` (not on npm; its `prepare` builds `dist/` while npm packs it;

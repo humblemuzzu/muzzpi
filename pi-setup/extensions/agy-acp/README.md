@@ -142,7 +142,7 @@ AGY still loads its own built-in system prompt and tools (safe mode); the append
 Omitting `_meta.antigravity.eagerMcpServers: ["pi"]` lets AGY honor per-tool `_meta: { "antigravity/alwaysLoad": true }` (sending `eagerMcpServers` forced all tools eager and cost +5,233 tokens).
 
 - **Always open (17 + `pi_poll_tool`):** `bash`, `read`, `codemode`, `grep`, `ask`, `edit`, `find`, `skill`, `write`, `ls`, `chad`, `delegate`, `agents`, `review_code`, `read_web_page`, `web_search`, `commit`, `pi_poll_tool`.
-- **Lazy:** `oracle`, `librarian`, `finder`, `x_search`, `undo_edit`, `redo_edit`, `read_session`, `search_sessions`, `screenshot`, `computer`, `create_goal`, `update_goal`, `get_goal` (plus the 7 GitHub tools exposed via `codemode`). All lazy tools remain registered by name and load their schema on demand.
+- **Lazy:** `oracle`, `librarian`, `finder`, `undo_edit`, `redo_edit`, `read_session`, `search_sessions`, `screenshot`, `computer`, `create_goal`, `update_goal`, `get_goal` (plus the 7 GitHub tools exposed via `codemode`). All lazy tools remain registered by name and load their schema on demand.
 - **Read-only hints (`annotations: { readOnlyHint: true, destructiveHint: false }`):** Tagged on all read-only Pi tools (including `screenshot` and `pi_poll_tool`) so AGY Auto mode approves them cleanly.
 
 ---
@@ -180,7 +180,7 @@ The `d2399cc` dedup measured Turn-1 at 71,145 → 44,981 tokens (appended prompt
 - **Long-tool survival:** AGY's MCP HTTP client times out around ~180 s. `PiMcpBridge` sends SSE `notifications/progress` every 15 s (after the first 15 s) and escalates at 120 s with `STILL RUNNING` + `callId`; the model waits in 110 s slices via `pi_poll_tool` (30 m hard TTL).
 - **Per-session route isolation:** Each session owns `/mcp/<routeId>` with its own timing-safe Bearer token.
 - **Mid-turn steers & background agent wakeups:** If a user steer or background `chad`/`delegate`/`bash` wakeup arrives immediately after a `toolResult`, `collectPendingToolTurn` folds the steer text and images into the returning `McpToolResult` so the parked ACP turn continues without losing tool output.
-- **Concurrent ephemeral isolation:** No-tool calls (`/compact`, `session-name`, `/ysk`) never touch `activeTurns`, automatically deny native permissions/elicitations, and close their ACP session even on early setup errors.
+- **Concurrent ephemeral isolation:** No-tool calls (`/compact`, `session-name`) never touch `activeTurns`, automatically deny native permissions/elicitations, and close their ACP session even on early setup errors.
 - **Early Pi stops (`terminate: true`):** `agent_end` cancels any still-parked ACP turn immediately (e.g., dismissed `ask` picker or denied `bash` approval).
 - **Restart, `/resume`, `/tree`, `/fork` & model-switch continuity:**
   - Each completed turn atomically commits its own `lastMessageId` (never mutated mid-stream, never carried stale from a prior turn, never overwritten by a failed/aborted turn) and appends a branch-scoped `agy-acp-binding` entry (`piSessionId`, `acpSessionId`, `syncedCount`, `prefixHash`, `systemHash`, `toolsSignature`, `lastMessageId`).

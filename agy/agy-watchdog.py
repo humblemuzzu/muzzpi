@@ -74,7 +74,7 @@ APP_EXEC_RE = re.compile(r"\.app/Contents/MacOS/([^/\n]+?)(?:\s+-|\s+/|$)")
 REDIRECT_FILE_RE = re.compile(r"(?<![02-9&>])(?:1|&)?>>?\s*['\"]?(/[^\s'\"|;&<>]+)['\"]?")
 SILENT_ALLOW_RE = re.compile(
     r"(?:\bAGY_ALLOW_SILENT=1\b|#\s*allow-silent\b|"
-    r"(?:^|[;&|(\n]\s*)(?:ssh|scp|rsync|pi-worker)\b|"
+    r"(?:^|[;&|(\n]\s*)(?:ssh|scp|rsync)\b|"
     r"\bgh\s+(?:run\s+watch|pr\s+checks\b[^\n]*--watch)|"
     r"\bkubectl\s+(?:rollout\s+status|wait)\b|"
     r"\b(?:terraform|tofu)\s+(?:apply|plan)\b|"

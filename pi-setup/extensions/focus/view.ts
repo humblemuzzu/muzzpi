@@ -391,7 +391,7 @@ export class FocusView implements Component, Focusable {
 		const tags = [`prompt ${turn.number} of ${view.turns.length}`];
 		if (!turn.onPath) tags.push("on another /tree branch");
 		else if (turn.compacted) tags.push(`summarised away (compaction ${turn.compacted})`);
-		if (turn.kind !== "human") tags.push(turn.kind === "goal" ? "sent by goal" : "sent by /ysk");
+		if (turn.kind !== "human") tags.push("sent by goal");
 		if (turn.label) tags.push(turn.label === MARK_LABEL ? `${MARK_LABEL} marked` : `${MARK_LABEL} ${oneLine(turn.label)}`);
 		return tags.join(" · ");
 	}
@@ -403,7 +403,7 @@ export class FocusView implements Component, Focusable {
 		const key = `${turn.id}|${turn.lastId}|${this.tab}|${width}|${turn.steps.length}|${full}|${live}|${answerOf(turn).state}`;
 		if (this.contentCache?.key === key) return this.contentCache.lines;
 		const { theme } = this;
-		const asker = turn.kind === "human" ? "You asked" : turn.kind === "goal" ? "Goal asked" : "/ysk asked";
+		const asker = turn.kind === "human" ? "You asked" : "Goal asked";
 		const body = this.tab === PROCESS_TAB ? processLines(turn, working, width, full, this.transcript, theme) : answerLines(turn, working, width, theme);
 		const lines = [theme.fg("muted", asker), ...this.promptLines(turn, width), "", ...body];
 		this.contentCache = { key, lines };

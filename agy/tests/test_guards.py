@@ -315,8 +315,8 @@ class WatchdogTests(unittest.TestCase):
         main_default = watchdog.TaskMeta("root", "root", 1, "pytest", False, None, "/tmp", "", "")
         self.assertEqual(watchdog.wall_limit_sec(main_default), 1800)
 
-        pi_worker = watchdog.TaskMeta("root", "root", 1, "pi-worker task.md", False, 1800, "/tmp", "", "")
-        self.assertEqual(watchdog.wall_limit_sec(pi_worker), 3600)
+        long_task = watchdog.TaskMeta("root", "root", 1, "long-task.sh", False, 1800, "/tmp", "", "")
+        self.assertEqual(watchdog.wall_limit_sec(long_task), 3600)
 
         huge = watchdog.TaskMeta("root", "root", 1, "x", False, 5000, "/tmp", "", "")
         self.assertEqual(watchdog.wall_limit_sec(huge), 3600)

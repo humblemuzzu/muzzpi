@@ -316,31 +316,6 @@ their colours; `agy` sits on your terminal's background and text colour.
 Works in Ghostty and the Herdr app; `/theme` still switches schemes for a
 session.
 
-## Optional: pi workers and /ship, /squad, /recon, /design
-
-```bash
-bash muzzpi/agy/install.sh --with-workers
-```
-
-Needs [pi](https://github.com/earendil-works/pi) with a DeepSeek key (or any
-model pi can reach). `agy` becomes the manager: it plans, writes each worker a
-detailed task, checks their work and merges it. The workers are pi agents, so
-their reading and coding spend no Antigravity quota. Google's terms allow this:
-`agy` only runs a command, the same as `git` or `crawl`.
-
-| File | What it does |
-|---|---|
-| `~/.local/bin/pi-worker` | runs one pi worker on a task file and prints its report: `build` writes code in a git worktree, `research` and `review` are read-only (review runs pi's `review_code`). DeepSeek Flash by default, `--model opus` and the rest from `~/.pi/agent/agent-models.json`; `--resume` sends the same worker a follow-up. Each step prints as it happens, so `/tasks` in `agy` shows what a worker is doing; `pi-worker --status` lists every running worker with its model, minutes, cost so far and last step |
-| `~/.gemini/config/workers/roles/` | what each role is told: work only in its worktree, re-read its whole diff three to five times, and the report it returns |
-| `~/.gemini/config/skills/workers` | how `agy` runs workers, and your pi words: "3 chads" starts three research workers, "2 delegates" two build workers, "review" a review worker, never `agy`'s own subagents; worktrees, task files in `.scratch/workers/`, background launch, checking, merging |
-| `~/.gemini/config/skills/ship`, `squad`, `recon`, `design` | `/ship` builds a plan phase by phase, `/squad` runs separate tasks at once, `/recon` researches and comes back with a plan, `/design` designs with the design-taste skill |
-
-Every worker also gets the HOW TO WORK or HOW TO RESEARCH part of
-`~/.pi/agent/prompts/house.md`. Each run leaves its task, report, log and a
-`.worker.json` (session, model, cost) in `.scratch/workers/`, kept out of git
-through `.git/info/exclude`. Open any worker in pi with the `pi --session`
-command printed at the end of its report.
-
 ## Before you run it
 
 - **This is full auto.** Nothing asks before it runs a command or edits a

@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { validateToolArguments } from "../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/index.js";
 import { createWebSearchTool, prepareWebArguments } from "../web-search";
-import { createXSearchTool, prepareXArguments } from "../x-search";
 import { argumentPreparer } from "./tool-args";
 
 /** what pi does with a model's call: our prepareArguments, then its own schema validation. */
@@ -38,36 +37,6 @@ describe("argumentPreparer", () => {
 
 	test("null and undefined are dropped rather than reported", () => {
 		expect(prepare({ query: "x", kind: null, tags: undefined })).toEqual({ query: "x" });
-	});
-});
-
-describe("x_search arguments through pi's validation", () => {
-	const tool = createXSearchTool();
-
-	test("the names and values models guess are accepted", () => {
-		expect(piValidates(tool, { q: "claude", type: "profile", count: "5" })).toEqual({ query: "claude", kind: "users", limit: 5 });
-		expect(piValidates(tool, { query: "grok", mode: "Latest", since: "2026-10-01", until: "2026-10-02" })).toEqual({
-			query: "grok",
-			sort: "latest",
-			from_date: "2026-10-01",
-			to_date: "2026-10-02",
-		});
-	});
-
-	test("only a handle is enough: the query becomes from:handle", () => {
-		expect(piValidates(tool, { username: "@devmuzzammil" })).toEqual({ query: "from:devmuzzammil", handles: ["@devmuzzammil"] });
-	});
-
-	test("a post URL with no kind is read as a thread", () => {
-		expect(piValidates(tool, { url: "https://x.com/a/status/2112666467712073815" })).toMatchObject({ kind: "thread" });
-	});
-
-	test("a wrong value gets an error that names every allowed value", () => {
-		expect(() => piValidates(tool, { query: "x", kind: "lists" })).toThrow(/kind "lists" is not one of its values: posts \(keyword search, the default\), semantic/);
-	});
-
-	test("a wrong parameter gets the list of real ones", () => {
-		expect(() => prepareXArguments({ query: "x", colour: "red" })).toThrow(/Its parameters are: query, kind, sort, limit, handles, exclude_handles, from_date, to_date/);
 	});
 });
 

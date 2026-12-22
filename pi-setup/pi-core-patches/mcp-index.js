@@ -152,7 +152,7 @@ export function renderServersSection(servers) {
 function reachesServer(reach, server) {
     if (reach === "all")
         return true;
-    // LOCAL PATCH: lazy MCP connect. Whole `__` segments, so mcp__cloudflare_docs does not also start mcp__cloudflare.
+    // LOCAL PATCH: lazy MCP connect. Whole `__` segments, so mcp__alpha_beta does not also start mcp__alpha.
     const namespace = comparableSegments(mcpNamespace(server));
     return reach.some((word) => {
         const parts = comparableSegments(word);

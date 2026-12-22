@@ -1,17 +1,17 @@
 import { describe, expect, it } from "bun:test";
 import { destructiveMcpReason, mcpCallOf } from "./destructive-mcp";
 
-const cloudflare = (code: string) => ({ server: "cloudflare", tool: "execute", args: { code } });
-const call = (tool: string, args: unknown) => ({ server: "cloudflare_bindings", tool, args });
+const cloud = (code: string) => ({ server: "cloud", tool: "execute", args: { code } });
+const call = (tool: string, args: unknown) => ({ server: "cloud_bindings", tool, args });
 
 // the three calls from the 2026-10-12 session: list, create, then delete the R2 bucket.
-const LIST = "async () => { const accts = await cloudflare.request({method:'GET', path:'/accounts'}); const b = await cloudflare.request({method:'GET', path:`/accounts/${accts.result[0].id}/r2/buckets`}); return b; }";
-const CREATE = "async () => { const id='abc'; const r = await cloudflare.request({method:'POST', path:`/accounts/${id}/r2/buckets`, body:{ name:'server-backups' }}); return r; }";
-const DELETE = "async () => { const id='abc'; const objs = await cloudflare.request({method:'GET', path:`/accounts/${id}/r2/buckets/server-backups/objects`}); const d = await cloudflare.request({method:'DELETE', path:`/accounts/${id}/r2/buckets/server-backups`}); return d; }";
+const LIST = "async () => { const accts = await cloud.request({method:'GET', path:'/accounts'}); const b = await cloud.request({method:'GET', path:`/accounts/${accts.result[0].id}/r2/buckets`}); return b; }";
+const CREATE = "async () => { const id='abc'; const r = await cloud.request({method:'POST', path:`/accounts/${id}/r2/buckets`, body:{ name:'server-backups' }}); return r; }";
+const DELETE = "async () => { const id='abc'; const objs = await cloud.request({method:'GET', path:`/accounts/${id}/r2/buckets/server-backups/objects`}); const d = await cloud.request({method:'DELETE', path:`/accounts/${id}/r2/buckets/server-backups`}); return d; }";
 
 describe("mcpCallOf", () => {
 	it("splits pi's mcp__<server>__<tool> name and ignores every other tool", () => {
-		expect(mcpCallOf("mcp__cloudflare__execute", { code: "x" })).toEqual({ server: "cloudflare", tool: "execute", args: { code: "x" } });
+		expect(mcpCallOf("mcp__cloud__execute", { code: "x" })).toEqual({ server: "cloud", tool: "execute", args: { code: "x" } });
 		expect(mcpCallOf("mcp__chrome_devtools__take_heapsnapshot", {})).toEqual({ server: "chrome_devtools", tool: "take_heapsnapshot", args: {} });
 		expect(mcpCallOf("mcp", { tool: "x" })).toBeUndefined();
 		expect(mcpCallOf("bash", { tool: "x" })).toBeUndefined();
@@ -20,19 +20,19 @@ describe("mcpCallOf", () => {
 	it("judges the tool's own name, not its server's", () => {
 		const r2Server = mcpCallOf("mcp__r2_tools__delete_comment", {})!;
 		expect(destructiveMcpReason(r2Server)).toBeUndefined();
-		expect(destructiveMcpReason(mcpCallOf("mcp__cloudflare_bindings__r2_bucket_delete", { name: "x" })!)).toBeDefined();
+		expect(destructiveMcpReason(mcpCallOf("mcp__cloud_bindings__r2_bucket_delete", { name: "x" })!)).toBeDefined();
 	});
 });
 
 describe("destructiveMcpReason", () => {
 	it("asks for the bucket delete and lets the list and the create through", () => {
-		expect(destructiveMcpReason(cloudflare(DELETE))).toContain("HTTP DELETE");
-		expect(destructiveMcpReason(cloudflare(LIST))).toBeUndefined();
-		expect(destructiveMcpReason(cloudflare(CREATE))).toBeUndefined();
+		expect(destructiveMcpReason(cloud(DELETE))).toContain("HTTP DELETE");
+		expect(destructiveMcpReason(cloud(LIST))).toBeUndefined();
+		expect(destructiveMcpReason(cloud(CREATE))).toBeUndefined();
 	});
 
 	it("catches DELETE spelled with double quotes or as a JSON key", () => {
-		expect(destructiveMcpReason(cloudflare('cloudflare.request({ method: "DELETE", path })'))).toBeDefined();
+		expect(destructiveMcpReason(cloud('cloud.request({ method: "DELETE", path })'))).toBeDefined();
 		expect(destructiveMcpReason(call("http_request", { method: "DELETE", url: "https://api/x" }))).toBeDefined();
 	});
 
@@ -69,6 +69,6 @@ describe("destructiveMcpReason", () => {
 	});
 
 	it("args that arrive as a JSON string are read too", () => {
-		expect(destructiveMcpReason({ server: "cloudflare", tool: "execute", args: JSON.stringify({ code: DELETE }) })).toBeDefined();
+		expect(destructiveMcpReason({ server: "cloud", tool: "execute", args: JSON.stringify({ code: DELETE }) })).toBeDefined();
 	});
 });

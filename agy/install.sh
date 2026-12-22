@@ -2,7 +2,6 @@
 # Antigravity CLI (agy): no permission prompts, a status line, telemetry off, compaction at 786k, fast TUI, `agyo` for Orchestrator, web pages through the crawl CLI, readable replies.
 #   bash agy/install.sh                the settings, the status line, telemetry off, compaction at 786k, fast TUI, `agyo`, the web rule, the reply format
 #   bash agy/install.sh --with-rules   also the working rules and the /handoff skill
-#   bash agy/install.sh --with-workers also pi-worker and the /workers, /ship, /squad, /recon, /design skills (needs pi)
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -10,12 +9,10 @@ D="$HOME/.gemini/antigravity-cli"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
 with_rules=0
-with_workers=0
 for arg in "$@"; do
     case "$arg" in
         --with-rules) with_rules=1 ;;
-        --with-workers) with_workers=1 ;;
-        -h|--help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $arg" >&2; exit 1 ;;
     esac
 done
@@ -331,25 +328,6 @@ if [ "$with_rules" = 1 ]; then
     cp "$HERE/skills/handoff/SKILL.md" "$HOME/.gemini/config/skills/handoff/SKILL.md"
     echo "rules        $RULES"
     echo "skill        ~/.gemini/config/skills/handoff"
-fi
-
-if [ "$with_workers" = 1 ]; then
-    W="$HOME/.gemini/config/workers"
-    mkdir -p "$W/roles" "$HOME/.local/bin"
-    cp "$HERE/workers/pi-worker" "$W/pi-worker"
-    chmod +x "$W/pi-worker"
-    cp "$HERE"/workers/roles/*.md "$W/roles/"
-    ln -sfn "$W/pi-worker" "$HOME/.local/bin/pi-worker"
-    for skill in "$HERE"/workers/skills/*/; do
-        name="$(basename "$skill")"
-        mkdir -p "$HOME/.gemini/config/skills/$name"
-        cp "$skill/SKILL.md" "$HOME/.gemini/config/skills/$name/SKILL.md"
-    done
-    echo "workers      ~/.local/bin/pi-worker -> $W/pi-worker"
-    echo "skills       /workers /ship /squad /recon /design in ~/.gemini/config/skills"
-    command -v pi >/dev/null || echo "note: pi is not on PATH; pi-worker needs it"
-    [ -f "$HOME/.pi/agent/prompts/house.md" ] || echo "note: ~/.pi/agent/prompts/house.md is missing; workers run without the house rules"
-    case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "note: add ~/.local/bin to PATH so agy finds pi-worker" ;; esac
 fi
 
 echo

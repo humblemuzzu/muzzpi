@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { GOAL_CONTINUATION_PREFIX, YSK_PROMPT_PREFIX } from "../tools/lib/injected-prompts";
+import { GOAL_CONTINUATION_PREFIX } from "../tools/lib/injected-prompts";
 import { answerOf, buildSessionView, matches, searchWords, SessionIndex, type SessionView } from "./session-view";
 import { session } from "./test-helpers";
 
@@ -109,28 +109,26 @@ describe("compaction", () => {
 	});
 });
 
-describe("prompts sent by goal and /ysk", () => {
+describe("prompts sent by goal", () => {
 	function withInjected() {
 		const s = session();
 		s.prompt("build the feature");
 		s.reply("started");
 		s.prompt(`${GOAL_CONTINUATION_PREFIX}g1">\nContinue working toward the active thread goal.`);
 		s.reply("kept going");
-		s.prompt(`${YSK_PROMPT_PREFIX}\n\n> you missed a test`);
-		s.reply("added the test");
 		return s;
 	}
 
 	test("folded, they stay inside your prompt, whose answer is the last reply", () => {
 		const { turns } = withInjected().view(true);
 		expect(turns).toHaveLength(1);
-		expect(turns[0]!.steps.length).toBe(5);
-		expect(answerOf(turns[0]!).text).toBe("added the test");
+		expect(turns[0]!.steps.length).toBe(3);
+		expect(answerOf(turns[0]!).text).toBe("kept going");
 	});
 
 	test("unfolded, each is a turn of its own, labelled by who sent it", () => {
 		const { turns } = withInjected().view(false);
-		expect(turns.map((turn) => turn.kind)).toEqual(["human", "goal", "ysk"]);
+		expect(turns.map((turn) => turn.kind)).toEqual(["human", "goal"]);
 	});
 
 	test("one with no prompt of yours before it is still a turn", () => {

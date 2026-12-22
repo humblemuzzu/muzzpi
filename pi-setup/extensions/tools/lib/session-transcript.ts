@@ -74,7 +74,7 @@ const MAX_SUB_AGENTS_LISTED = 80;
 
 const AGENT_TOOLS = new Set(["chad", "delegate", "oracle", "finder", "librarian", "review_code"]);
 const SUB_AGENT_ID = /^(chad|delegate|oracle|finder|librarian|review_code)-/;
-const ANSWER_TOOLS = new Set(["read_session", "read_web_page", "web_search", "x_search"]);
+const ANSWER_TOOLS = new Set(["read_session", "read_web_page", "web_search"]);
 const BACKGROUND_STUB = /^(?:The user moved this \w+ to the background with Ctrl\+B\. )?(\w+) (?:is running in the background|is queued behind)[^(]*\(continueId: ([\w.-]+)\)/;
 const AGENT_RESULT_PREAMBLE = /^\[Automated agent event\.[^\n]*\]\n\n[^\n]*background sub-agents? finished\.[^\n]*\n\n/;
 const JOB_EVENT_PREAMBLE = /^\[Automated bash-job event\.[^\n]*\]\n\n/;
@@ -350,7 +350,6 @@ function messageBlock(entry: Entry, ctx: Context): Block | undefined {
 		const { text, images } = textParts(message.content);
 		const kind = injectedKind(text.trimStart());
 		if (kind === "goal") return block(entry, "GOAL CONTINUATION (sent by the goal extension, not typed by the user)", []);
-		if (kind === "ysk") return block(entry, "SIDE-AGENT NOTE (sent by /ysk, not typed by the user)", [{ text: s(text) }]);
 		const typed = s(text);
 		const pieces: Piece[] = typed ? [{ text: typed }] : [];
 		if (images) pieces.push({ text: imageNote(images) });

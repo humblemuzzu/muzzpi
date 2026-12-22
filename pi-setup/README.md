@@ -35,9 +35,7 @@ node pi-setup/pi-core-patches/apply-pi-tui-width-patch.mjs --check   # exit 0 = 
 ### Extensions
 
 `install.sh` bundles each one into a single `.js` in `~/.pi/agent/extensions/`, where pi loads it;
-there is no "present but disabled" state: to disable one, delete it or move it out of `extensions/`. An extension can still ship its own
-off switch (`you-should-know/` starts off and waits for `/ysk on`), but nothing at the
-loader level turns one off.
+there is no "present but disabled" state: to disable one, delete it or move it out of `extensions/`.
 
 | Extension | What it does |
 |---|---|
@@ -60,7 +58,6 @@ loader level turns one off.
 | `deepseek-peak/` | `/deepseek` — a peak/off-peak pricing clock in the editor border (Chinese public holidays are off-peak); `/deepseek off` is remembered. Its rules also price every DeepSeek reply made in peak hours at 2× |
 | `guardrails/` | Comment gate on `edit` / `write` (the behaviour rules themselves ship in the system prompt, not here) |
 | `theme-studio/` | `/theme`, `Ctrl+Shift+K` — live-preview a pi theme and the Ghostty theme/font/size; Esc reverts, Enter keeps; `/theme <name>` switches the pi theme directly |
-| `you-should-know/` | `/ysk` — a side agent on `deepseek-flash` that flags what you might have missed, and inlines what each sub-agent actually did as evidence. **Off until `/ysk on`**; under a cent per check (0.8¢ averaged over 14), and `/ysk status` shows what it has cost |
 
 ### Custom Tools
 
@@ -84,7 +81,7 @@ for it; a call can pass `model` / `thinking` to override:
 
 **Other tools:** `commit` (stages exactly the files named, commits only those, optionally pushes), `agents` (list or stop background agents and jobs), `read_session` (one reader
 model, no tools, reads a whole past session with secrets redacted), `search_sessions`, `screenshot`,
-`web_search` (Exa, then Context.dev, then DeepSeek), `x_search` (X through the Grok CLI login),
+`web_search` (Exa, then Context.dev, then DeepSeek),
 `ask` (questions to you in a picker), `codemode` (pi's built-in, on by default), and the goal tools
 `get_goal` / `create_goal` / `update_goal`.
 
@@ -114,8 +111,7 @@ explains a refusal in plain words. Tool names stay as they are. Check it any tim
 
 `enabledModels` in `settings.json` is what `/model` lists: the four Claude models (Max OAuth via
 anthropic-sub, default `claude-opus-5-5`), `deepseek/deepseek-flash` and
-`deepseek/deepseek-v4-pro` (`$DEEPSEEK_API_KEY`), `river/deepseek-ai/DeepSeek-V4.1-Flash`
-(`$RIVER_API_KEY`; same weights, flat 20% under DeepSeek's off-peak rate, no peak surcharge),
+`deepseek/deepseek-v4-pro` (`$DEEPSEEK_API_KEY`),
 `deepseek-flash-UF✨` (Fireworks Ultra-fast DeepSeek V4.1 Flash 1214), and one openrouter model (`z-ai/glm-5.3-flash`).
 The `/model` picker's Tab cycles the `fireworks` scope for Nexus's direct models.
 
@@ -124,7 +120,6 @@ The `/model` picker's Tab cycles the `fireworks` scope for Nexus's direct models
 | `anthropic` | Claude Max OAuth (`/login anthropic`) via `extensions/anthropic-sub.ts` |
 | `deepseek` | `$DEEPSEEK_API_KEY` |
 | `fireworks` | Nexus CLI (`nexus login`, then `/nexus connect` in pi) — `fireworks/auto` is Nexus Auto; `extensions/nexus` adds the served-model line, Ultra-fast badge, `/nexus` and `/rate` |
-| `river` | `$RIVER_API_KEY`; models.json sets `supportsDeveloperRole: false` because River accepts the `developer` role and silently drops it |
 | `openrouter`, `xai`, `openai-codex`, `kimi-coding` | `/login`; xai/codex/kimi models are in the catalog but not in `enabledModels` |
 | `ollama` (`inkling-2-mini:26b-a5b-nvfp4`) | the Ollama app on this Mac, managed via `/local` |
 
@@ -184,7 +179,6 @@ pi-setup/
 │   ├── goal/                   # /goal and the goal tools
 │   ├── ideas/                  # /idea — parked ideas
 │   ├── guardrails/             # edit/write comment gate
-│   ├── you-should-know/        # /ysk — side agent (off until asked)
 │   ├── nexus/                  # Nexus Auto served-model line, /nexus, /rate, Ultra-fast badge
 │   ├── tools/                  # custom tools + shared lib/
 │   ├── stats/                  # /stats — usage analytics dashboard

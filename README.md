@@ -202,9 +202,6 @@ Pick by what you need back:
   crawlapi's hosted MCP server is connected too, for crawling a whole docs site.
   Sign up at [crawlapi.dev](https://crawlapi.dev) to get an API key; one key
   covers both.
-- **`x_search`**: X posts, accounts and threads through Grok's own X tools on your
-  Grok subscription. Grok picks the posts; their full text and counts load straight
-  from FxTwitter, so a search takes ~5 s and no post is retyped by a model.
 - **7 GitHub tools** read, search, glob, list and diff any repo `gh` can see,
   without cloning.
 - **`screenshot`** captures a window, a screen region or a whole web page, sized
@@ -221,12 +218,11 @@ Pick by what you need back:
   sub-agent answer in full, secrets redacted first.
 - **`ask`** puts the agent's open questions to you in a picker.
 
-## 05 · Codemode and 20 MCP servers
+## 05 · Codemode and 5 MCP servers
 
 **codemode** runs one script that makes dozens of tool calls, and reaches the
-MCP servers too: Chrome DevTools (isolated, telemetry off), Cloudflare, Paper,
-Astro, Xcode builds. 7 are on by default and connect only when a script names
-them; `/mcp` turns on the other 13.
+MCP servers too: Chrome DevTools (isolated, telemetry off), crawlapi, Paper,
+Astro, Xcode builds. All 5 connect only when a script names them.
 
 ## 06 · Claude Max, billed to the plan
 
@@ -282,7 +278,6 @@ note. Nothing stops an overnight run on a false alarm.
 | `/hud` | `Ctrl+Shift+I` | more detail under the prompt |
 | `/focus` | `Ctrl+Shift+H` | focus mode: the chat area shows your prompts and the agent's answers, the work one tab away, every prompt of the session searchable (before compactions, on every `/tree` branch); pi's own prompt stays below, so everything still works; `/focus on` starts every session in it |
 | `/agents` | `Ctrl+Shift+A` | background agents: list, full-screen view of each, steer / stop / continue; `/agents models` picks their models |
-| `/ysk` | `Ctrl+Shift+Y` | a side agent that flags what you missed; off until `/ysk on` |
 | `/idea` | | park an idea for this project (`pi:` in front files it under the harness); `/idea` alone lists them ([more](herdr/README.md#idea-park-a-thought-keep-working)) |
 | `/goal` | | a long-running goal, audited before it is marked done; `/goal strict <task>` has the agent write it |
 | `/md` | | this chat as markdown, with or without tool calls and thinking |
@@ -307,7 +302,7 @@ note. Nothing stops an overnight run on a false alarm.
 | Shell | `bash` · `codemode` |
 | Git | `commit` |
 | Agents | `finder` · `chad` · `oracle` · `delegate` · `librarian` · `review_code` · `agents` |
-| Web | `web_search` · `x_search` · `read_web_page` |
+| Web | `web_search` · `read_web_page` |
 | GitHub | `read_github` · `search_github` · `list_directory_github` · `list_repositories` · `glob_github` · `commit_search` · `diff` |
 | Screen | `screenshot` |
 | Memory | `search_sessions` · `read_session` · `skill` |
@@ -408,12 +403,10 @@ missing:
 | | turns on |
 |---|---|
 | `/login anthropic` in pi | Claude models on your plan |
-| `DEEPSEEK_API_KEY` | cheap sub-agents (chad, finder, librarian, read_web_page), `read_session`, session names, and `web_search`'s third fallback; `/ysk` needs it |
-| `RIVER_API_KEY` | DeepSeek V4.1 Flash via River, cheaper in DeepSeek's peak hours |
+| `DEEPSEEK_API_KEY` | cheap sub-agents (chad, finder, librarian, read_web_page), `read_session`, session names, and `web_search`'s third fallback |
 | `EXA_API_KEY`, `CONTEXT_DEV_API_KEY`, `DEEPSEEK_API_KEY` | `web_search` providers, tried in that order (whichever are set) |
 | `CRAWLAPI_API_KEY` ([get one at crawlapi.dev](https://app.crawlapi.dev/keys)) | `read_web_page` and the crawlapi MCP server (site crawls) |
 | `nexus login`, then `/nexus connect` in pi | Fireworks Nexus Auto (`fireworks/auto`), its direct models, and the Ultra-fast badge |
-| `grok login` (Grok CLI, SuperGrok or X Premium+) | `x_search` |
 | `gh auth login` | the GitHub tools |
 | `ripgrep`, `trash` | `grep` and `find`, safe deletes |
 | Rust (`cargo`) | searchd, the index behind `grep` and `find` (macOS only); without it they run `rg`. `--with-deps` installs it |

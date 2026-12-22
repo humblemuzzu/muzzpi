@@ -414,7 +414,6 @@ describe("all tools click-expand & lifecycle torture test", () => {
 			agents: { action: "list" },
 			web_search: { objective: "pi tui", search_queries: ["pi tui"] },
 			read_web_page: { url: "https://example.com/docs", prompt: "summarize" },
-			x_search: { query: "ghostty" },
 			search_sessions: { keyword: "view" },
 			read_session: { session_id: "01a296aa-0c95-7157-ad12-676fd6b502e2", goal: "Extract the full roadmap" },
 			chad: { prompt: "check files", description: "audit" },

@@ -257,7 +257,7 @@ export default function focus(pi: ExtensionAPI): void {
 			{ id: "pin", label: "Pin my last prompt above the editor", values: PIN_MODES.map((mode) => PIN_LABELS[mode]), value: PIN_LABELS[settings.pin] },
 			{
 				id: "injected",
-				label: "Prompts sent by goal and /ysk",
+				label: "Prompts sent by goal",
 				values: [INSIDE, ALONE],
 				value: settings.showInjected ? ALONE : INSIDE,
 				description: "Kept inside the prompt you typed before them, or listed as prompts of their own.",

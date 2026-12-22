@@ -154,7 +154,7 @@ describe("where a request stops repeating the last one", () => {
 
 	test("names the first cached part that changed; what came after the last breakpoint was never cached", () => {
 		const first = request([user("a"), reply("b"), user("c", true), reply("after")]);
-		expect(check(first, request([user("a"), reply("b"), user("c")], [{ name: "read" }, { name: "x_search" }]))).toEqual({ part: "tools" });
+		expect(check(first, request([user("a"), reply("b"), user("c")], [{ name: "read" }, { name: "web_search" }]))).toEqual({ part: "tools" });
 		expect(check(first, { ...request([user("a"), reply("b"), user("c")]), system: [{ type: "text", text: "other" }] })).toEqual({ part: "system" });
 		expect(check(first, request([user("a"), reply("B"), user("c")]))).toEqual({ part: "message", index: 1, role: "assistant" });
 		expect(check(first, request([user("a"), reply("b"), user("c"), reply("rewritten")]))).toBeUndefined();

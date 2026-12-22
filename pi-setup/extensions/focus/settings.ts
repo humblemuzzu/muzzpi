@@ -6,7 +6,7 @@ export interface FocusSettings {
 	startInFocus: boolean;
 	/** when the one-line reminder of your last prompt shows above the editor */
 	pin: PinMode;
-	/** list goal and /ysk prompts as turns of their own instead of inside yours */
+	/** list goal prompts as turns of their own instead of inside yours */
 	showInjected: boolean;
 }
 

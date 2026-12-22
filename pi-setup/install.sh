@@ -235,12 +235,11 @@ fi
 
 # None of these block the install; each one turns off one feature. The tools
 # come from Homebrew, so they are named once, with one line that installs them.
-[ -n "${DEEPSEEK_API_KEY:-}" ] || warn "DEEPSEEK_API_KEY not set: chad, finder, librarian, read_session, read_web_page and session naming fall back to your main model (agent-models.json picks the agents' models), and /ysk cannot run"
+[ -n "${DEEPSEEK_API_KEY:-}" ] || warn "DEEPSEEK_API_KEY not set: chad, finder, librarian, read_session, read_web_page and session naming fall back to your main model (agent-models.json picks the agents' models)"
 [ -n "${EXA_API_KEY:-}${CONTEXT_DEV_API_KEY:-}${DEEPSEEK_API_KEY:-}" ] || warn "no web search key set (EXA_API_KEY, CONTEXT_DEV_API_KEY or DEEPSEEK_API_KEY): web_search will refuse until one is set"
 [ -n "${CRAWLAPI_API_KEY:-}" ] || warn "CRAWLAPI_API_KEY not set: read_web_page and the crawlapi MCP server will refuse until it is (keys at https://app.crawlapi.dev/keys)"
 [ -n "${SILK_API_KEY:-}" ] || warn "SILK_API_KEY not set: the Silk Compute models (the /model silk tab) stay hidden until it is (key at https://platform.silkcompute.com/api-keys)"
 command -v nexus &>/dev/null || warn 'Nexus CLI not found: fireworks/auto stays hidden until you install it (curl -fsSL https://nexus.fireworks.ai/install.sh | bash), run `nexus login`, then /nexus connect in pi'
-[ -s "$HOME/.grok/auth.json" ] || warn "no Grok CLI login (~/.grok/auth.json): x_search stays off until you run grok login"
 missing=""
 formulas=""
 add_missing() { formulas="${formulas:+$formulas }$1"; missing="${missing:+$missing, }$1 ($2)"; }
@@ -272,7 +271,7 @@ run mkdir -p "$CONFIG_SKILLS"
 info "Building and installing extensions..."
 EXT_LIVE="$PI_AGENT/extensions"
 EXT_OLD="$EXT_LIVE$BACKUP_SUFFIX"
-RETIRED_EXTENSIONS="subagent-inspector cache-compaction.js mentions.js agy fireworks-nexus"
+RETIRED_EXTENSIONS="subagent-inspector cache-compaction.js mentions.js agy fireworks-nexus you-should-know"
 if [ -d "$EXT_LIVE" ]; then
     run mv "$EXT_LIVE" "$EXT_OLD"
     warn "Backed up extensions to $(basename "$EXT_OLD")"

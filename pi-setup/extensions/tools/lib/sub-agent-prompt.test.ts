@@ -114,7 +114,6 @@ describe("buildSubAgentPrompt", () => {
 describe("isFastWorkerModel", () => {
 	test("the cheap families our sub-agents run on get the fast-worker rules", () => {
 		expect(isFastWorkerModel({ provider: "deepseek", id: "deepseek-flash" })).toBe(true);
-		expect(isFastWorkerModel({ provider: "river", id: "deepseek-ai/DeepSeek-V4.1-Flash" })).toBe(true);
 		expect(isFastWorkerModel({ provider: "openrouter", id: "z-ai/glm-5.3-flash" })).toBe(true);
 		expect(isFastWorkerModel({ provider: "deepseek", id: "deepseek-v4-pro" })).toBe(true);
 	});

@@ -1,6 +1,6 @@
 /**
  * Spots MCP calls that delete cloud data: an HTTP DELETE inside a code-running
- * tool (cloudflare's execute), destructive SQL sent to a database tool, or a tool
+ * tool (such as an API execute tool), destructive SQL sent to a database tool, or a tool
  * named for deleting a bucket, database, volume or namespace. Deleting design
  * nodes or comments is not data loss, so verbs alone do not count.
  */

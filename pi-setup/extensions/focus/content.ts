@@ -6,7 +6,6 @@ import { TranscriptRenderer } from "../agents-ui/transcript";
 import { justify, type Styler } from "../tools/lib/agent-layout";
 import { normalizeForDisplay } from "../tools/lib/box-format";
 import { oneLine } from "../tools/lib/choice-dialog";
-import { injectedKind } from "../tools/lib/injected-prompts";
 import { toolArgSummary } from "../tools/lib/sub-agent-render";
 import { answerOf, freshText, messageText, type Mark, type Turn } from "./session-view";
 
@@ -80,7 +79,7 @@ function markerLines(entry: SessionEntry, width: number, theme: Styler): string[
 	if (entry.type === "custom_message") return [`${theme.fg("dim", "⇢ ")}${theme.fg("muted", entry.customType === "agent-result" ? "background agents reported back" : entry.customType === "bash-job" ? "a background bash job reported back" : oneLine(entry.customType))}`];
 	if (entry.type !== "message") return undefined;
 	const { message } = entry;
-	if (message.role === "user") return [theme.fg("accent", injectedKind(messageText(message)) === "goal" ? "↻ goal: keep going" : "✦ /ysk flagged something")];
+	if (message.role === "user") return [theme.fg("accent", "↻ goal: keep going")];
 	if (message.role !== "bashExecution") return undefined;
 	const output = plainLines(message.output.trimEnd(), Math.max(1, width - 4));
 	const shown = output.slice(0, BASH_PREVIEW_LINES).map((line) => theme.fg(message.exitCode ? "error" : "dim", `    ${line}`));
@@ -88,7 +87,7 @@ function markerLines(entry: SessionEntry, width: number, theme: Styler): string[
 	return [`${theme.fg("accent", "$")} ${oneLine(message.command)}`, ...shown];
 }
 
-/** the turn's work as the main chat draws it, with goal, /ysk, agent results and compactions marked where they happened */
+/** the turn's work as the main chat draws it, with goal, agent results and compactions marked where they happened */
 export function processLines(turn: Turn, working: Working | undefined, width: number, full: boolean, transcript: TranscriptRenderer, theme: Styler): string[] {
 	const out: string[] = [];
 	const add = (lines: string[]) => {

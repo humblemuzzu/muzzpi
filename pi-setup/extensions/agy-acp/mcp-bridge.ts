@@ -45,7 +45,6 @@ const READ_ONLY_PI_TOOLS = new Set([
 	"read_session",
 	"read_web_page",
 	"web_search",
-	"x_search",
 	"finder",
 	"librarian",
 	"chad",

@@ -448,7 +448,6 @@ function toolCategory(name) {
         case "find":
         case "ls":
         case "web_search":
-        case "x_search":
         case "search_sessions":
         case "search_github":
         case "glob_github":

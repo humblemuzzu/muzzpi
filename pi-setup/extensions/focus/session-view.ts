@@ -23,7 +23,7 @@ export interface Turn {
 	onPath: boolean;
 	/** 0 while the model still sees it; n when compaction n summarised it away */
 	compacted: number;
-	/** what followed the prompt: replies, tool results, agent results, compactions and, folded in, prompts sent by goal or /ysk */
+	/** what followed the prompt: replies, tool results, agent results, compactions and, folded in, prompts sent by goal */
 	steps: SessionEntry[];
 	/** the newest entry of the turn, where /tree lands to continue from it */
 	lastId: string;
@@ -211,7 +211,7 @@ function viewOf(state: IndexData, marks: Mark[]): SessionView {
 }
 
 /**
- * `foldInjected` keeps goal and /ysk prompts inside the turn of the prompt you
+ * `foldInjected` keeps goal prompts inside the turn of the prompt you
  * typed before them, so a long goal run reads as the one request it is.
  */
 export function buildSessionView(entries: readonly SessionEntry[], leafId: string | null, foldInjected: boolean): SessionView {
