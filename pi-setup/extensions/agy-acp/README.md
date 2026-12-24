@@ -2,7 +2,7 @@
 
 Brings Google Antigravity models (`antigravity/gemini-4-neon`, `gemini-4-carbon`, `gemini-helium`, `gemini-4-hydrogen`, Orchestrator variants, `claude-opus-5-5`, and `claude-sonnet-5-5`) into Pi through the official, unmodified `agy acp` binary using Option B safe mode: Pi's tools are exposed over a per-session loopback HTTP MCP server, and Pi's harness instructions are appended through Google's official `_meta.antigravity.systemPrompt.append` hook.
 
-Initial implementation and performance pass: commit `d2399cc`. Current baseline verified against `agy` CLI `1.6.2` and `@earendil-works/pi-coding-agent` `1.11.0`.
+Initial implementation and performance pass: commit `d2399cc`. Current baseline verified against `agy` CLI `1.6.4` and `@earendil-works/pi-coding-agent` `1.11.0`.
 
 ---
 
@@ -29,15 +29,15 @@ When an Antigravity model invokes a bridged Pi tool on MCP server `"pi"` (or `"p
 |---|---|
 | `protocol.ts` | ACP v1 JSON-RPC types (`AcpSessionOpenParams`, `AcpSessionResumeParams`, `AcpSessionForkParams`, `auth.logout`), config choice flattening, secret redaction |
 | `rpc.ts` | Stdio newline-delimited JSON-RPC 2.0 transport (`StringDecoder` UTF-8, O(n) cursor framing, 32 MiB frame guard) |
-| `process.ts` | `AcpClient` spawning unmodified `agy acp --disable-telemetry`, child env flags (`AGY_CLI_AUTO_COMPACT_OVERRIDE=983040`), `forkSession`/`resumeSession`/`newSession`, process-group reaper, shared `runAgyCommand` |
-| `models.ts` | `SEED_MODELS` (6 Gemini/Orchestrator + 2 Claude 5.5), 65,536-reserve compaction constants (983,040 Gemini / 934,464 Claude), `GEMINI_INPUT_LIMITS` & `CLAUDE_INPUT_LIMITS`, `agy models` parser, API-equivalent cost fallbacks, exact thinking-level maps |
+| `process.ts` | `AcpClient` spawning unmodified `agy acp --disable-telemetry`, child env flags (`AGY_CLI_AUTO_COMPACT_OVERRIDE=75%`), `forkSession`/`resumeSession`/`newSession`, process-group reaper, shared `runAgyCommand` |
+| `models.ts` | `SEED_MODELS` (6 Gemini/Orchestrator + 2 Claude 5.5), compaction constants (740k Gemini / 710k Claude Pi warm ceiling under AGY's 75% clamp), `GEMINI_INPUT_LIMITS` & `CLAUDE_INPUT_LIMITS`, `agy models` parser, API-equivalent cost fallbacks, exact thinking-level maps |
 | `prompt.ts` | `policy_guardian` fake-429 scrubbing, AGY-duplicate prompt trimming (`extractDeduplicatedPiPrompt`, memoized per `cwd`, strips `<model>`), Option B tool map, AGY brain overrides, conditional harness rules, ephemeral no-tool prompt, steer & detached-result formatting, prefix hashing |
 | `harness-rules.ts` | Pi harness reply-format and answer-placement rules used only when `~/.gemini/config/rules/*` is not installed (mirrors `agy/rules/response-format.md` and `agy/rules/where-answers-go.md`) |
-| `mcp-bridge.ts` | Loopback `127.0.0.1` Streamable HTTP MCP server, per-session routes & Bearer auth, always-open vs lazy tool split, `readOnlyHint` tagging, `tools/list` preload readiness gate (`waitForToolsListed` with `AbortSignal`), deferred SSE keepalives, 120 s escalation + `pi_poll_tool` |
+| `mcp-bridge.ts` | Loopback `127.0.0.1` Streamable HTTP MCP server, per-session routes & Bearer auth, `agy 1.6.4` schema sanitizer, always-open vs lazy tool split, `readOnlyHint` tagging, `tools/list` preload readiness gate (`waitForToolsListed` with `AbortSignal`), deferred SSE keepalives, 120 s escalation + `pi_poll_tool` |
 | `quota.ts` | `AgyQuotaTracker` running official `agy usage --json` (5 m TTL cache, 3 m post-turn cooldown) parsing Gemini (`gemini-5h`, `gemini-weekly`) and 3p (`3p-5h`, `3p-weekly`) buckets + model-aware HUD label |
-| `keep-alive.ts` | `AgyKeepAlive` background-wait cache warmer (empirical model intervals, ski-rental budget accounting for AGY's ~2.4k uncached floor, late-deadline skip, cold-miss abandon, `PI_AGY_KEEPALIVE=0` off switch) |
-| `session.ts` | `AgyAcpManager` park-and-yield loop, sliding 8/24 ms parallel tool coalescing, background pre-warm, `session/resume`, per-turn `session/fork` (with atomic `lastMessageId` commits), race-free `pingSession`, model-switch continuity, mid-turn steers, ephemeral call isolation, reset-safe `turnUsage` deltas, quota/credits refusal normalization |
-| `index.ts` | Registers `antigravity` provider, `/agy` command, model-aware editor HUD quota label (with stale-label cleanup), branch-scoped binding persistence, cross-branch divergence detection (`hasDivergedAcpSession`), `session_start` / `model_select` / `agent_end` / `session_tree` / `session_compact` / `session_shutdown` hooks |
+| `keep-alive.ts` | `AgyKeepAlive` background-wait cache warmer (empirical model intervals, 70% ski-rental budget accounting for AGY's ~2.4k uncached floor, late-deadline skip, cold-miss abandon, `PI_AGY_KEEPALIVE=0` off switch) |
+| `session.ts` | `AgyAcpManager` park-and-yield loop, sliding 8/24 ms parallel tool coalescing, background pre-warm, `session/resume`, per-turn `session/fork` (with atomic `lastMessageId` commits), race-free `pingSession`, warm-cache `compactSession`, model-switch continuity, mid-turn steers, ephemeral call isolation, reset-safe `turnUsage` deltas, quota/unavailable-model refusal normalization |
+| `index.ts` | Registers `antigravity` provider, `/agy` command, model-aware editor HUD quota label (with stale-label cleanup), branch-scoped binding persistence, cross-branch divergence detection (`hasDivergedAcpSession`), warm-cache `session_before_compact` hook, `session_start` / `model_select` / `agent_end` / `session_tree` / `session_compact` / `session_shutdown` hooks |
 | `agy-acp.test.ts` | Unit + fake-ACP subprocess E2E tests (run `bun test` in this directory for live count) |
 
 ---
@@ -62,27 +62,27 @@ Google Antigravity Additional Terms of Service Section 6 (`https://antigravity.g
 
 ## Models, Efforts, Pricing & Limits
 
-All 8 models exposed by live `agy 1.6.2` are seeded in `models.ts`, listed in `pi-setup/model-scopes.json` (`antigravity` Tab scope), and aligned in `pi-setup/settings.json`:
+All 8 models exposed by live `agy 1.6.4` are seeded in `models.ts`, listed in `pi-setup/model-scopes.json` (`antigravity` Tab scope), and aligned in `pi-setup/settings.json`:
 
-| Model ID | Efforts | Context / Max Out | Reserve (`65,536`) | API-Equivalent Cost ($/1M in / out / cacheRead / cacheWrite) |
+| Model ID | Efforts | Context / Max Out | Pi Compact Ceiling (Reserve) | API-Equivalent Cost ($/1M in / out / cacheRead / cacheWrite) |
 |---|---|---:|---:|---|
-| `gemini-4-neon` | `low`, `medium`, `high`, `xhigh` | 1,048,576 / 65,536 | 65,536 (983,040) | 3.00 / 15.00 / 0.15 / 0 |
-| `gemini-4-carbon` | `low`, `medium`, `high` | 1,048,576 / 65,536 | 65,536 (983,040) | 4.00 / 20.00 / 0.20 / 0 |
-| `gemini-helium` | `low`, `medium`, `high`, `xhigh` | 1,048,576 / 65,536 | 65,536 (983,040) | 1.50 / 7.50 / 0.075 / 0 |
-| `gemini-4-hydrogen` | `low`, `medium`, `high`, `xhigh` | 1,048,576 / 65,536 | 65,536 (983,040) | 1.50 / 7.50 / 0.075 / 0 |
-| `gemini-pro-orchestrator-neon` | none | 1,048,576 / 65,536 | 65,536 (983,040) | 3.00 / 15.00 / 0.15 / 0 |
-| `gemini-pro-orchestrator` | none | 1,048,576 / 65,536 | 65,536 (983,040) | 4.00 / 20.00 / 0.20 / 0 |
-| `claude-opus-5-5` | `low`, `medium`, `high` | 1,000,000 / 128,000 | 65,536 (934,464) | 4.00 / 20.00 / 0.20 / 5.00 |
-| `claude-sonnet-5-5` | `low`, `medium`, `high` | 1,000,000 / 128,000 | 65,536 (934,464) | 2.00 / 10.00 / 0.10 / 2.50 |
+| `gemini-4-neon` | `low`, `medium`, `high`, `xhigh` | 1,048,576 / 65,536 | 740,000 (308,576) | 3.00 / 15.00 / 0.15 / 0 |
+| `gemini-4-carbon` | `low`, `medium`, `high` | 1,048,576 / 65,536 | 740,000 (308,576) | 4.00 / 20.00 / 0.20 / 0 |
+| `gemini-helium` | `low`, `medium`, `high`, `xhigh` | 1,048,576 / 65,536 | 740,000 (308,576) | 1.50 / 7.50 / 0.075 / 0 |
+| `gemini-4-hydrogen` | `low`, `medium`, `high`, `xhigh` | 1,048,576 / 65,536 | 740,000 (308,576) | 1.50 / 7.50 / 0.075 / 0 |
+| `gemini-pro-orchestrator-neon` | none | 1,048,576 / 65,536 | 740,000 (308,576) | 3.00 / 15.00 / 0.15 / 0 |
+| `gemini-pro-orchestrator` | none | 1,048,576 / 65,536 | 740,000 (308,576) | 4.00 / 20.00 / 0.20 / 0 |
+| `claude-opus-5-5` | `low`, `medium`, `high` | 1,000,000 / 128,000 | 710,000 (290,000) | 4.00 / 20.00 / 0.20 / 5.00 |
+| `claude-sonnet-5-5` | `low`, `medium`, `high` | 1,000,000 / 128,000 | 710,000 (290,000) | 2.00 / 10.00 / 0.10 / 2.50 |
 
 - **Live catalog sync:** On `session_start` (and `/agy models`), `resolveModelCost` reads live rates from Pi's `google` / `anthropic` catalog first and falls back to the table above if absent.
 - **Input limits:** Gemini models carry `GEMINI_INPUT_LIMITS` (100 MiB request / 3,600 images, matching Pi's `google-ai-ultra` catalog; `agy 1.6.2` enforces a 64 MiB personal-account encoded-media cap). Claude 5.5 models carry `CLAUDE_INPUT_LIMITS` (32 MiB request / 600 images, matching Pi's `anthropic` catalog) even before `session_start`.
 
 ---
 
-## Live-Probed `agy 1.6.2` ACP Contract
+## Live-Probed `agy 1.6.4` ACP Contract
 
-Verified directly against `agy 1.6.2`:
+Verified directly against `agy 1.6.4`:
 
 - **Protocol:** ACP `protocolVersion: 1`, stdio JSON-RPC 2.0.
 - **Capabilities:** `mcpCapabilities.http: true`, `promptCapabilities.{image,audio,embeddedContext}: true`, `sessionCapabilities.{resume,close,load,list,fork,additionalDirectories}`, `auth.logout`, `_meta.antigravity.{tier,systemPrompt.append,autoReview,turnUsage}` (`agy 1.6.2` also mirrors `load_session`, `session_capabilities`, and `mcp_capabilities`).
@@ -99,19 +99,18 @@ Verified directly against `agy 1.6.2`:
   - `session/update` (`usage_update._meta.antigravity.turnUsage`) is cumulative within a single `session/prompt` and resets to 0 on the next `session/prompt`; `outputTokens` already includes `thoughtTokens`. `subtractTurnUsage` emits exact per-step deltas on every `toolUse` and final `stop` message, resetting cleanly to the new baseline if backend compaction drops the counter.
   - When an older/test server omits `turnUsage`, `session/prompt` `result.usage` is scaled proportionally to `lastContextUsed` so overflow checks stay accurate without wiping `input` to `0`.
   - `calculateCost(model, output.usage)` writes Pi-format API-equivalent costs on every assistant message. `extensions/stats/sources/pi.ts` skips `provider: "antigravity"` because `extensions/stats/sources/antigravity.ts` reads AGY's SQLite database directly (zero double counting).
-- **MCP behavior (`agy 1.6.0–1.6.2`):** Sends `User-Agent: antigravity-client/<version>`, preloads `tools/list` during `session/new`, `session/resume`, and `session/fork`, sorts enabled MCP tools deterministically, auto-approves MCP tools with `readOnlyHint: true` and `destructiveHint: false` in Auto mode, runs up to 16 consecutive parallel-safe tool calls per turn, and hashes duplicate server names to `pi_<8hex>` on reconnect/fork.
+- **MCP behavior (`agy 1.6.0–1.6.4`):** Sends `User-Agent: antigravity-client/<version>`, preloads `tools/list` during `session/new`, `session/resume`, and `session/fork`, sorts enabled MCP tools deterministically, auto-approves MCP tools with `readOnlyHint: true` and `destructiveHint: false` in Auto mode, evicts skill/workflow/subagent summaries before MCP tools under the 20k customization budget, disables individual uncomposed object tools whose `required` names a missing/null property (sanitized in `mcp-bridge.ts`), dispatches HTTP MCP tool calls sequentially (~35–40 ms between calls, making Pi's `codemode` batching essential), and hashes duplicate server names to `pi_<8hex>` on reconnect/fork.
 
 ---
 
-## Compaction Ceiling (65,536 Reserve · Gemini 983,040 / Claude 934,464)
+## Compaction Ceiling & Warm-Cache Compaction (740k Pi / 75% AGY Cap)
 
-Both sides reserve `65,536` tokens (Gemini's full max output), giving `983,040` tokens on Gemini 1M (`1,048,576 - 65,536`) and `934,464` on Claude 5.5 (`1,000,000 - 65,536`), using `agy 1.5.32+` per-session `AGY_CLI_AUTO_COMPACT_OVERRIDE` support in `agy acp`:
+Live session forensics (Dec 22–24) and upstream issues #1953 and #2565 confirmed two upstream limits: `agy` silently clamps `AGY_CLI_AUTO_COMPACT_OVERRIDE` at **75%** (`786,432` on Gemini 1M / `750,000` on Claude 5.5), and AGY's own compaction above ~774k truncates the prefix and hits **0% prompt cache** (burning ~786k uncached input tokens per compaction).
 
-1. **`process.ts` (`buildAgyChildEnv`):** Sets `AGY_CLI_AUTO_COMPACT_OVERRIDE=983040` (if unset) alongside `AGY_CLI_DISABLE_AUTO_UPDATE=true`, `ANTIGRAVITY_SENTRY_SAMPLE_RATE=0`, `CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1`, `AGY_CLI_DISABLE_LATEX=1`, `AGY_CLI_GRAPHICS=off`, `AGY_CLI_OSC94=off`, and loopback `NO_PROXY`/`no_proxy`. Telemetry stays disabled (`--disable-telemetry`).
-2. **`pi-setup/settings.json`:** Sets `"reserveTokens": 65536` for all 8 `antigravity/*` models (`1,048,576 - 65,536 = 983,040` on Gemini 1M; `1,000,000 - 65,536 = 934,464` on Claude 5.5).
-3. **High-context clamp note:** Earlier standalone `agy` testing (`agy/README.md`) observed Gemini compacting at 786,432 (75%) even with a higher override. If `agy acp` still clamps below 983,040 in live high-context sessions, revert `AGY_AUTO_COMPACT_OVERRIDE`, `GEMINI_COMPACT_RESERVE_TOKENS`, `CLAUDE_COMPACT_RESERVE_TOKENS`, and `settings.json` `reserveTokens` together.
-4. **Media cap & MCP output offload:** `agy 1.6.2` raised personal-account Gemini encoded media capacity from 24 MiB to 64 MiB per request. Live probing on `agy 1.6.2` confirmed MCP tool results over ~10 KB are middle-truncated with a head/tail preview and written in full to `.system_generated/steps/<N>/output.txt`; `AGY_BRAIN_OVERRIDES` directs the model to inspect those via Pi's `read` (`read_range`) instead of AGY's native `read_file`.
-5. **No double compaction:** If AGY compacts mid-turn on the backend, its lower `usage_update.used` overwrites `lastContextUsed`, keeping Pi below threshold. When Pi triggers `/compact`, the summarization call has zero tools (`isEphemeral = true`), runs in an isolated no-tool ACP session (`"Do not call any tools. Reply with plain text only."`), and `session_compact` resets the warm binding so the next turn starts cleanly from the summary.
+1. **`process.ts` (`buildAgyChildEnv`):** Sets `AGY_CLI_AUTO_COMPACT_OVERRIDE=75%` (if unset) alongside `AGY_CLI_DISABLE_AUTO_UPDATE=true`, `ANTIGRAVITY_SENTRY_SAMPLE_RATE=0`, `CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1`, `AGY_CLI_DISABLE_LATEX=1`, `AGY_CLI_GRAPHICS=off`, `AGY_CLI_OSC94=off`, and loopback `NO_PROXY`/`no_proxy`. Telemetry stays disabled (`--disable-telemetry`).
+2. **`pi-setup/settings.json`:** Sets `"reserveTokens": 308576` for all 6 Gemini `antigravity/*` models (`1,048,576 - 308,576 = 740,000`, ~70.6%) and `"reserveTokens": 290000` for both Claude 5.5 `antigravity/*` models (`1,000,000 - 290,000 = 710,000`, 71%). Pi always compacts cleanly before AGY's ~774k 0%-cache cliff and 75% silent clamp.
+3. **Warm-cache ACP compaction (`session_before_compact` + `compactSession`):** When Pi triggers auto-compaction (at 740k/710k) or manual `/compact` on an attached, fresh, branch-synced AGY session, `agy-acp` sends Pi's checkpoint summary instruction (`tools/lib/cache-compaction.ts`) directly onto the already-warm `acpSessionId` with tool calls/permissions blocked. Compaction reads ~99% from Google's KV cache (~11× cheaper than AGY's 786k 0%-cache compaction), preserves `readFiles`/`modifiedFiles` and verbatim user requests, detaches/closes the old ACP session (marking `mustFork` at `lastMessageId` if aborted or rejected so a failed checkpoint prompt never leaks), and falls back cleanly to Pi's default compaction whenever the cache is cold, overflow-recovering, or out of sync.
+4. **Media cap & MCP output offload:** `agy 1.6.2+` enforces a 64 MiB personal-account Gemini encoded-media cap and middle-truncates MCP tool results over ~10 KB into `.system_generated/steps/<N>/output.txt`; `AGY_BRAIN_OVERRIDES` directs the model to inspect those via Pi's `read` (`read_range`) instead of AGY's native `read_file`.
 
 ---
 
@@ -190,9 +189,9 @@ The `d2399cc` dedup measured Turn-1 at 71,145 → 44,981 tokens (appended prompt
   - Pi's `<model>` section is stripped from `systemPrompt.append` and `systemHash` drift does not tear down live, resumed, or forked sessions, so mid-session model switches and `/tree` + model switches stay on the native ACP session.
 - **MCP preload readiness gate:** Before sending Turn 1 on a fresh, resumed, or forked HTTP MCP session, `ensureMcpPreloaded` checks `route.toolsListed` (`waitForToolsListed` with `AbortSignal`, 0 ms on the happy path) and retries once with a fresh session if `preloadMCPServers` silently failed.
 - **Parallel tool batching:** Uses an 8 ms sliding debounce capped at 24 ms total wait so single calls stay snappy while `agy 1.6.2`'s up-to-16 parallel tool bursts coalesce into one Pi turn.
-- **Background-wait cache keep-alive (`keep-alive.ts` + `session.ts`):** When a main Pi session on Neon, Helium, Hydrogen, or Carbon settles with live background subagents or bash jobs running (`muzzpi:agent-runs`), `AgyKeepAlive` sends a tiny `"ok"` `session/prompt` on the active `acpSessionId` (`12m` interval / `80k` min / `10` max on Neon; `75s` / `100k` / `8` max on Helium; `2.5m` / `100k` / `10` max on Hydrogen). Pings stay invisible in Pi's transcript, leave `lastMessageId` and `/tree` fork points untouched, auto-deny any native permissions/elicitations, cancel and serialize cleanly if a real prompt arrives mid-ping, emit `muzzpi:cache-ping` (`kept warm N×` in the editor detail row with zero `/stats` double-counting), cap total spend at ≤60% of one rebuild (including AGY's ~2.4k uncached per-turn floor), stop immediately on cold miss or idle session, and disable via `PI_AGY_KEEPALIVE=0`.
+- **Background-wait cache keep-alive (`keep-alive.ts` + `session.ts`):** When a main Pi session on Neon, Helium, Hydrogen, or Carbon settles with live background subagents or bash jobs running (`muzzpi:agent-runs`), `AgyKeepAlive` sends a tiny `"ok"` `session/prompt` on the active `acpSessionId` (`10m` interval / `80k` min / `12` max on Neon; `75s` / `100k` / `12` max on Helium; `2.5m` / `100k` / `12` max on Hydrogen). Pings stay invisible in Pi's transcript, leave `lastMessageId` and `/tree` fork points untouched, refresh `lastWarmAt` for warm-cache compaction, auto-deny any native permissions/elicitations, cancel and serialize cleanly if a real prompt arrives mid-ping, emit `muzzpi:cache-ping` (`kept warm N×` in the editor detail row with zero `/stats` double-counting), cap total spend at ≤70% of one rebuild (including AGY's ~2.4k uncached per-turn floor), stop immediately on cold miss or idle session, and disable via `PI_AGY_KEEPALIVE=0`.
 - **Model-aware quota HUD:** Prompt box bottom-left shows only Gemini quota (`agy 5h … · wk …`) on Gemini models, swaps cleanly to `agy 3p 5h … · wk …` only when a Claude/GPT model is active, clears any stale label if a bucket is absent, and shows both groups in `/agy` and `/agy quota`.
-- **`/goal` error classification:** Confirmed quota and AI-credits refusals (`Usage Limit Reached`, `5-hour usage limit reached`, `third-party quota reached`, `AI credits balance is too low`, `out of prepaid AI credits`, `INSUFFICIENT_G1_CREDITS_BALANCE`) normalize to `"Antigravity quota exceeded: ..."` so `goal/src/recovery.ts` pauses cleanly instead of retry-looping. Generic `"Resource has been exhausted (e.g. check quota)."` is left unrewritten so transient capacity 429s can retry.
+- **`/goal` error classification:** Confirmed quota and AI-credits refusals (`Usage Limit Reached`, `5-hour usage limit reached`, `third-party quota reached`, `AI credits balance is too low`, `out of prepaid AI credits`, `INSUFFICIENT_G1_CREDITS_BALANCE`) normalize to `"Antigravity quota exceeded: ..."`, and `agy 1.6.3+` account/license unavailable-model refusals normalize to `"Antigravity model unavailable: ..."` so `goal/src/recovery.ts` pauses cleanly instead of retry-looping. Generic `"Resource has been exhausted (e.g. check quota)."` is left unrewritten so transient capacity 429s can retry.
 
 ---
 
@@ -222,7 +221,7 @@ The `d2399cc` dedup measured Turn-1 at 71,145 → 44,981 tokens (appended prompt
 3. **Check models & thinking levels:** Compare `agy models` and `session/new` `configOptions` against `SEED_MODELS` in `models.ts`, `pi-setup/model-scopes.json`, and `compaction.modelOverrides` in `pi-setup/settings.json`.
 4. **Watch for known upstream behaviors:**
    - **MCP tool-result size truncation:** `agy 1.6.2` middle-truncates MCP outputs over ~10 KB and offloads the full body to `.system_generated/steps/<N>/output.txt`; verify head/tail preview and file offload behavior if `agy` changes MCP handling.
-   - **Compaction ceiling:** If `agy` clamps `AGY_CLI_AUTO_COMPACT_OVERRIDE=983040` lower at high context, update `GEMINI_COMPACT_RESERVE_TOKENS`, `CLAUDE_COMPACT_RESERVE_TOKENS`, `AGY_AUTO_COMPACT_OVERRIDE`, and `settings.json` `reserveTokens` together.
+   - **Compaction ceiling:** `AGY_CLI_AUTO_COMPACT_OVERRIDE=75%` matches AGY's hard clamp (`786,432` Gemini / `750,000` Claude), while Pi compacts warm at `740,000` / `710,000` to stay safely below GH #2565's ~774k 0%-cache cliff. If Google raises the clamp and fixes #2565, update `GEMINI_COMPACT_RESERVE_TOKENS`, `CLAUDE_COMPACT_RESERVE_TOKENS`, `AGY_AUTO_COMPACT_OVERRIDE`, and `settings.json` `reserveTokens` together.
    - **Section 6 Terms changes:** Re-read `https://antigravity.google/terms` §6 and `https://antigravity.google/docs/faq/` before changing how prompts, tools, or agents are configured.
 5. **Run verification and deploy:**
    ```bash

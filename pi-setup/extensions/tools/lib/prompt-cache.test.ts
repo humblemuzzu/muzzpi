@@ -3,6 +3,7 @@ import {
 	type CapturedRequest,
 	FIVE_MINUTES_MS,
 	HOUR_MS,
+	idleTtlThresholdSec,
 	isReplayable,
 	KeepAlive,
 	type KeepAliveDeps,
@@ -328,5 +329,18 @@ describe("KeepAlive", () => {
 		expect(h.timers()).toEqual([]);
 		await h.advanceTo(2 * HOUR_MS);
 		expect(h.pings).toEqual([]);
+	});
+});
+
+describe("idleTtlThresholdSec", () => {
+	test("uses model-aware idle thresholds for Antigravity and keeps 60s for other providers", () => {
+		expect(idleTtlThresholdSec("antigravity", "gemini-helium")).toBe(90);
+		expect(idleTtlThresholdSec("antigravity", "gemini-4-helium-high")).toBe(90);
+		expect(idleTtlThresholdSec("antigravity", "gemini-4-hydrogen")).toBe(180);
+		expect(idleTtlThresholdSec("antigravity", "gemini-4-neon")).toBe(600);
+		expect(idleTtlThresholdSec("antigravity", "gemini-4-carbon-high")).toBe(600);
+		expect(idleTtlThresholdSec("antigravity", "claude-sonnet-5-5")).toBe(300);
+		expect(idleTtlThresholdSec("deepseek", "deepseek-flash")).toBe(60);
+		expect(idleTtlThresholdSec("fireworks", "auto")).toBe(60);
 	});
 });

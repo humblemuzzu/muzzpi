@@ -1,25 +1,37 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { AGENT_RUNS_CHANNEL, type RunSnapshot } from "../tools/lib/agent-channel";
+import {
+	CACHE_COMPACTION_MAX_AGE_ENV,
+	computeFileLists,
+	finalSummary,
+	requestsSection,
+	summaryInstruction,
+	withPreviousExtensionFiles,
+} from "../tools/lib/cache-compaction";
 import { completeWords, findWord, splitArgs, unknownWord, type Word } from "../tools/lib/command-args";
 import { CACHE_PING_CHANNEL, CACHE_PING_ENTRY, type CachePing } from "../tools/lib/prompt-cache";
 import { SUB_AGENT_TOOLS_ENV } from "../tools/lib/sub-agent-prompt";
-import { AgyKeepAlive } from "./keep-alive";
+import { AgyKeepAlive, agyKeepAlivePolicy } from "./keep-alive";
 import {
 	AGY_API_ID,
+	AGY_COMPACT_HARD_CAP_MARGIN,
 	AGY_PROVIDER_ID,
 	GEMINI_COMPACT_CEILING,
 	SEED_MODELS,
+	agyHardCompactCeiling,
 	fetchAgyModels,
+	stripEffortSuffix,
 	toProviderModels,
 } from "./models";
 import { AGY_AUTO_COMPACT_OVERRIDE } from "./process";
 import { AgyQuotaTracker, formatQuotaHudLabel, formatQuotaReport } from "./quota";
-import { AgyAcpManager, type PersistedAgyBinding } from "./session";
+import { AgyAcpManager, type AgyRuntimeSnapshot, type PersistedAgyBinding } from "./session";
 
 const LABEL_KEY = "agy-quota";
 const LABEL_PRIORITY = 42;
 const BINDING_ENTRY_TYPE = "agy-acp-binding";
 const PREWARM_DELAY_MS = 150;
+const CLAUDE_WARM_COMPACT_MAX_AGE_MS = 270_000;
 
 const WORDS: Word[] = [
 	{ name: "status", description: "show live AGY ACP session, model, and quota" },
@@ -52,6 +64,91 @@ export function hasDivergedAcpSession(
 		}
 	}
 	return false;
+}
+
+export interface AgyWarmCompactionCheck {
+	snap: AgyRuntimeSnapshot;
+	modelId: string;
+	reason: string;
+	aborted: boolean;
+	branchEntries: ReadonlyArray<{
+		id?: string;
+		type?: string;
+		customType?: string;
+		data?: unknown;
+		message?: { role?: string };
+	}>;
+	firstKeptEntryId: string;
+	now?: number;
+	env?: Record<string, string | undefined>;
+}
+
+export function agyWarmCompactionBlocker(check: AgyWarmCompactionCheck): string | undefined {
+	if (check.reason === "overflow") return "overflow recovery";
+	if (check.aborted) return "aborted";
+	const { snap } = check;
+	if (!snap.alive || !snap.attached || !snap.sessionId) return "no live AGY ACP session";
+	if (!snap.lastTurnOk) return "last AGY turn did not complete cleanly";
+	if (snap.currentModel && stripEffortSuffix(snap.currentModel) !== stripEffortSuffix(check.modelId)) {
+		return "active model differs from ACP session";
+	}
+	const env = check.env ?? process.env;
+	const overrideRaw = env[CACHE_COMPACTION_MAX_AGE_ENV];
+	const overrideSec = Number(overrideRaw);
+	const maxAgeMs =
+		overrideRaw && Number.isFinite(overrideSec) && overrideSec >= 0
+			? overrideSec * 1000
+			: (agyKeepAlivePolicy(check.modelId)?.deadlineMs ?? CLAUDE_WARM_COMPACT_MAX_AGE_MS);
+	const now = check.now ?? Date.now();
+	const warmAt = snap.lastWarmAt ?? snap.lastRequestAt;
+	if (!warmAt || now - warmAt > maxAgeMs) {
+		return "cache entry likely expired";
+	}
+	const hardCap = agyHardCompactCeiling(check.modelId);
+	if (snap.lastContextUsed !== undefined && snap.lastContextUsed >= hardCap - AGY_COMPACT_HARD_CAP_MARGIN) {
+		return "context already near AGY auto-compact ceiling";
+	}
+
+	const firstKeptIdx = check.branchEntries.findIndex((e) => e.id === check.firstKeptEntryId);
+	if (firstKeptIdx < 0) return "cut point not found on branch";
+
+	let lastBindingIdx = -1;
+	for (let i = check.branchEntries.length - 1; i >= 0; i--) {
+		const entry = check.branchEntries[i];
+		if (entry?.type === "compaction") break;
+		if (entry?.type !== "custom" || entry.customType !== BINDING_ENTRY_TYPE) continue;
+		const data = entry.data as Partial<PersistedAgyBinding> | undefined;
+		if (data?.acpSessionId === snap.sessionId) {
+			lastBindingIdx = i;
+			break;
+		}
+	}
+	if (lastBindingIdx < 0) return "no synced ACP binding on branch";
+
+	let syncedAssistantIdx = -1;
+	for (let i = lastBindingIdx + 1; i < check.branchEntries.length; i++) {
+		const entry = check.branchEntries[i];
+		if (entry?.type === "message" && entry.message?.role === "assistant") {
+			syncedAssistantIdx = i;
+			break;
+		}
+	}
+	if (syncedAssistantIdx < 0) return "synced assistant turn missing on branch";
+
+	for (let i = syncedAssistantIdx + 1; i < firstKeptIdx; i++) {
+		const entry = check.branchEntries[i];
+		if (
+			entry?.type === "message" ||
+			entry?.type === "custom_message" ||
+			entry?.type === "bash_execution" ||
+			entry?.type === "branch_summary" ||
+			entry?.type === "context_edit" ||
+			entry?.type === "compaction"
+		) {
+			return "unsynced messages to summarize";
+		}
+	}
+	return undefined;
 }
 
 function isAgyModel(ctx: ExtensionContext | undefined): boolean {
@@ -117,6 +214,7 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 		}>;
 		for (let i = branchEntries.length - 1; i >= 0; i--) {
 			const entry = branchEntries[i] as { id?: string; type?: string; customType?: string; data?: unknown };
+			if (entry.type === "compaction") break;
 			if (entry.type !== "custom" || entry.customType !== BINDING_ENTRY_TYPE) continue;
 			const data = entry.data as Partial<PersistedAgyBinding> | undefined;
 			if (
@@ -137,7 +235,7 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 					data.syncedCount,
 					data.lastMessageId,
 				);
-				const mustFork = options?.forceFork === true || !sameSession || diverged;
+				const mustFork = options?.forceFork === true || !sameSession || diverged || data.mustFork === true;
 				if (!mustFork) {
 					manager.restoreBinding(data as PersistedAgyBinding);
 				} else if (typeof data.lastMessageId === "string" && data.lastMessageId.trim()) {
@@ -316,6 +414,73 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 		restoreBranchBinding(ctx, { forceFork: true });
 	});
 
+	pi.on("session_before_compact", async (event, ctx) => {
+		if (!alive || !isAgyModel(ctx) || !ctx.model) return undefined;
+		keepAlive?.forget();
+		const sessionId = ctx.sessionManager.getSessionId();
+		const snap = manager.getSnapshot(sessionId);
+		const blocker = agyWarmCompactionBlocker({
+			snap,
+			modelId: ctx.model.id,
+			reason: event.reason,
+			aborted: event.signal.aborted,
+			branchEntries: event.branchEntries as AgyWarmCompactionCheck["branchEntries"],
+			firstKeptEntryId: event.preparation.firstKeptEntryId,
+		});
+		if (blocker) {
+			if (ctx.hasUI) ctx.ui.notify(`Compacting without AGY cache: ${blocker}.`, "info");
+			return undefined;
+		}
+
+		const { preparation } = event;
+		const instruction = summaryInstruction(
+			preparation.previousSummary !== undefined,
+			event.customInstructions,
+		);
+		const res = await manager.compactSession(sessionId, ctx.model, instruction, {
+			signal: event.signal,
+			validate: (text) => (text.includes("## Goal") ? undefined : "reply was not a checkpoint summary"),
+		});
+		if (!res.ok) {
+			if (!res.aborted && ctx.hasUI) {
+				ctx.ui.notify(`Compacting without AGY cache: ${res.reason}.`, "info");
+			}
+			return undefined;
+		}
+
+		const { readFiles, modifiedFiles } = computeFileLists(
+			withPreviousExtensionFiles(preparation.fileOps, event.branchEntries),
+		);
+		const requests = requestsSection(
+			[...preparation.messagesToSummarize, ...preparation.turnPrefixMessages],
+			preparation.previousSummary,
+		);
+		if (ctx.hasUI) {
+			ctx.ui.notify(
+				`Compacted from AGY prompt cache: ${res.usage.cacheRead.toLocaleString()} cached, ${res.usage.input.toLocaleString()} uncached.`,
+				"info",
+			);
+		}
+		return {
+			compaction: {
+				summary: finalSummary(res.text, requests, readFiles, modifiedFiles),
+				firstKeptEntryId: preparation.firstKeptEntryId,
+				tokensBefore: preparation.tokensBefore,
+				usage: res.usage,
+				details: {
+					readFiles,
+					modifiedFiles,
+					fromAgyCache: {
+						acpSessionId: res.acpSessionId,
+						cacheRead: res.usage.cacheRead,
+						input: res.usage.input,
+						output: res.usage.output,
+					},
+				},
+			},
+		};
+	});
+
 	pi.on("session_compact", async (_event, ctx) => {
 		keepAlive?.forget();
 		await manager.resetSession(ctx.sessionManager.getSessionId());
@@ -406,7 +571,7 @@ export default function agyAcpExtension(pi: ExtensionAPI) {
 				`   model      : ${snap.currentModel ? `${snap.currentModel}${snap.currentThought ? ` (${snap.currentThought})` : ""}` : "not selected yet"}`,
 				`   tier       : ${snap.tierName ?? "unknown"}`,
 				`   pi tools   : ${snap.bridgedTools} bridged over loopback MCP`,
-				`   compaction : ${Math.round(GEMINI_COMPACT_CEILING / 1000)}k ceiling (override ${AGY_AUTO_COMPACT_OVERRIDE})`,
+				`   compaction : ${Math.round(GEMINI_COMPACT_CEILING / 1000)}k Pi warm-cache / ${AGY_AUTO_COMPACT_OVERRIDE} AGY cap`,
 				`   keep-alive : ${kaLine}`,
 			];
 			const q = await quota.fetch({ force: false });

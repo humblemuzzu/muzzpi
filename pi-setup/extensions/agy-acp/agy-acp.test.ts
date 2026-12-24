@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PassThrough } from "node:stream";
 import { normalizeContext, type AssistantMessage, type Model, type Tool } from "@earendil-works/pi-ai";
-import { hasDivergedAcpSession } from "./index";
+import { agyWarmCompactionBlocker, hasDivergedAcpSession } from "./index";
 import {
 	AGY_KEEPALIVE_PROMPT,
 	AgyKeepAlive,
@@ -14,9 +14,11 @@ import {
 	isAgyKeepAliveDisabled,
 	type AgyPingResult,
 } from "./keep-alive";
-import { ALWAYS_LOAD_PI_TOOLS, MCP_BRIDGE_NAME, POLL_TOOL_NAME, PiMcpBridge } from "./mcp-bridge";
+import { ALWAYS_LOAD_PI_TOOLS, MCP_BRIDGE_NAME, POLL_TOOL_NAME, PiMcpBridge, toJsonSchema } from "./mcp-bridge";
 import {
 	AGY_API_ID,
+	AGY_CLAUDE_HARD_COMPACT_CEILING,
+	AGY_GEMINI_HARD_COMPACT_CEILING,
 	AGY_PROVIDER_ID,
 	CLAUDE_COMPACT_CEILING,
 	CLAUDE_COMPACT_RESERVE_TOKENS,
@@ -28,6 +30,7 @@ import {
 	GEMINI_CONTEXT_WINDOW,
 	GEMINI_INPUT_LIMITS,
 	SEED_MODELS,
+	agyHardCompactCeiling,
 	buildThinkingLevelMap,
 	mapThinkingLevelToAcp,
 	parseAgyModelsOutput,
@@ -86,24 +89,28 @@ const SAMPLE_TOOLS: Tool[] = [
 ];
 
 describe("protocol & models", () => {
-	test("compaction constants match 65,536 reserve (Gemini 983,040 / Claude 934,464)", () => {
+	test("compaction constants match 740k Gemini / 710k Claude Pi ceiling and 75% AGY cap", () => {
 		expect(GEMINI_CONTEXT_WINDOW).toBe(1_048_576);
-		expect(GEMINI_COMPACT_RESERVE_TOKENS).toBe(65_536);
-		expect(GEMINI_COMPACT_CEILING).toBe(983_040);
+		expect(GEMINI_COMPACT_RESERVE_TOKENS).toBe(308_576);
+		expect(GEMINI_COMPACT_CEILING).toBe(740_000);
+		expect(AGY_GEMINI_HARD_COMPACT_CEILING).toBe(786_432);
 		expect(CLAUDE_CONTEXT_WINDOW).toBe(1_000_000);
 		expect(CLAUDE_MAX_TOKENS).toBe(128_000);
-		expect(CLAUDE_COMPACT_RESERVE_TOKENS).toBe(65_536);
-		expect(CLAUDE_COMPACT_CEILING).toBe(934_464);
-		expect(AGY_AUTO_COMPACT_OVERRIDE).toBe("983040");
+		expect(CLAUDE_COMPACT_RESERVE_TOKENS).toBe(290_000);
+		expect(CLAUDE_COMPACT_CEILING).toBe(710_000);
+		expect(AGY_CLAUDE_HARD_COMPACT_CEILING).toBe(750_000);
+		expect(agyHardCompactCeiling("gemini-4-neon")).toBe(786_432);
+		expect(agyHardCompactCeiling("claude-sonnet-5-5")).toBe(750_000);
+		expect(AGY_AUTO_COMPACT_OVERRIDE).toBe("75%");
 
 		const models = toProviderModels(SEED_MODELS);
 		const sonnet = models.find((m) => m.id === "claude-sonnet-5-5") as any;
 		expect(sonnet?.inputLimits).toEqual(CLAUDE_INPUT_LIMITS);
 	});
 
-	test("buildAgyChildEnv sets 983040 auto-compact default, telemetry/TUI flags off, and loopback NO_PROXY", () => {
+	test("buildAgyChildEnv sets 75% auto-compact default, telemetry/TUI flags off, and loopback NO_PROXY", () => {
 		const env = buildAgyChildEnv({ PATH: "/usr/bin" });
-		expect(env.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("983040");
+		expect(env.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("75%");
 		expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
 		expect(env.ANTIGRAVITY_SENTRY_SAMPLE_RATE).toBe("0");
 		expect(env.CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS).toBe("1");
@@ -116,6 +123,46 @@ describe("protocol & models", () => {
 		const preserved = buildAgyChildEnv({ AGY_CLI_AUTO_COMPACT_OVERRIDE: "50%", NO_PROXY: "corp.local" });
 		expect(preserved.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("50%");
 		expect(preserved.NO_PROXY).toBe("corp.local,localhost,127.0.0.1,::1");
+	});
+
+	test("toJsonSchema strips missing or null required fields on uncomposed object schemas for agy 1.6.4", () => {
+		expect(
+			toJsonSchema({
+				type: "object",
+				properties: { path: { type: "string" }, bad: null },
+				required: ["path", "missing", "bad"],
+			}),
+		).toEqual({
+			type: "object",
+			properties: { path: { type: "string" } },
+			required: ["path"],
+		});
+
+		expect(
+			toJsonSchema({
+				type: "object",
+				properties: { path: { type: "string" } },
+				required: ["onlyMissing"],
+			}),
+		).toEqual({
+			type: "object",
+			properties: { path: { type: "string" } },
+		});
+
+		const composed = {
+			type: "object",
+			allOf: [{ properties: { a: { type: "string" } } }],
+			required: ["a"],
+		};
+		expect(toJsonSchema(composed).required).toEqual(["a"]);
+
+		const openObj = {
+			type: "object",
+			properties: {},
+			additionalProperties: true,
+			required: ["dynamicKey"],
+		};
+		expect(toJsonSchema(openObj).required).toEqual(["dynamicKey"]);
 	});
 
 	test("parseAgyModelsOutput strips spinner frames and groups efforts", () => {
@@ -1982,18 +2029,19 @@ describe("AgyKeepAlive (Neon & Helium background-wait cache warmer)", () => {
 	}
 
 	test("policies and ski-rental budgets match Neon, Helium, Hydrogen, Carbon, and skip Claude", () => {
-		expect(agyKeepAlivePolicy("gemini-4-neon")).toMatchObject({ intervalMs: 720_000, deadlineMs: 960_000, minPromptTokens: 80_000, maxPings: 10 });
-		expect(agyKeepAlivePolicy("gemini-helium")).toMatchObject({ intervalMs: 75_000, deadlineMs: 95_000, minPromptTokens: 100_000, maxPings: 8 });
-		expect(agyKeepAlivePolicy("gemini-4-helium-high")).toMatchObject({ intervalMs: 75_000 });
-		expect(agyKeepAlivePolicy("gemini-4-hydrogen")).toMatchObject({ intervalMs: 150_000 });
+		expect(agyKeepAlivePolicy("gemini-4-neon")).toMatchObject({ intervalMs: 600_000, deadlineMs: 840_000, minPromptTokens: 80_000, maxPings: 12 });
+		expect(agyKeepAlivePolicy("gemini-helium")).toMatchObject({ intervalMs: 75_000, deadlineMs: 95_000, minPromptTokens: 100_000, maxPings: 12 });
+		expect(agyKeepAlivePolicy("gemini-4-helium-high")).toMatchObject({ intervalMs: 75_000, maxPings: 12 });
+		expect(agyKeepAlivePolicy("gemini-4-hydrogen")).toMatchObject({ intervalMs: 150_000, maxPings: 12 });
 		expect(agyKeepAlivePolicy("claude-sonnet-5-5")).toBeUndefined();
 
 		expect(agyPingBudget(heliumModel, 50_000, agyKeepAlivePolicy("gemini-helium")!)).toBe(0);
-		expect(agyPingBudget(heliumModel, 100_000, agyKeepAlivePolicy("gemini-helium")!)).toBeGreaterThanOrEqual(6);
-		expect(agyPingBudget(heliumModel, 400_000, agyKeepAlivePolicy("gemini-helium")!)).toBe(8);
+		expect(agyPingBudget(heliumModel, 100_000, agyKeepAlivePolicy("gemini-helium")!)).toBe(8);
+		expect(agyPingBudget(heliumModel, 420_000, agyKeepAlivePolicy("gemini-helium")!)).toBe(11);
+		expect(agyPingBudget(heliumModel, 520_000, agyKeepAlivePolicy("gemini-helium")!)).toBe(12);
 		expect(agyPingBudget(neonModel, 70_000, agyKeepAlivePolicy("gemini-4-neon")!)).toBe(0);
-		expect(agyPingBudget(neonModel, 300_000, agyKeepAlivePolicy("gemini-4-neon")!)).toBe(9);
-		expect(agyPingBudget(neonModel, 400_000, agyKeepAlivePolicy("gemini-4-neon")!)).toBe(10);
+		expect(agyPingBudget(neonModel, 300_000, agyKeepAlivePolicy("gemini-4-neon")!)).toBe(11);
+		expect(agyPingBudget(neonModel, 520_000, agyKeepAlivePolicy("gemini-4-neon")!)).toBe(12);
 
 		expect(isAgyKeepAliveDisabled({ PI_AGY_KEEPALIVE: "0" })).toBe(true);
 		expect(isAgyKeepAliveDisabled({ PI_AGY_KEEPALIVE: "off" })).toBe(true);
@@ -2455,5 +2503,394 @@ rl.on("line", async (line) => {
 		expect(r1.kind).toBe("miss");
 		const r2 = await kaManager.pingSession("pi-ka-term", heliumModel);
 		expect(r2).toEqual({ kind: "terminal" });
+	});
+});
+
+describe("warm-cache ACP compaction & 1.6.3 unavailable-model guards", () => {
+	let cmpTmpDir: string | undefined;
+	let cmpManager: AgyAcpManager | undefined;
+	const heliumModel: Model<any> = {
+		...TEST_MODEL,
+		id: "gemini-helium",
+		cost: resolveModelCost("gemini-helium"),
+	};
+
+	afterEach(async () => {
+		if (cmpManager) {
+			await cmpManager.shutdown();
+			cmpManager = undefined;
+		}
+		if (cmpTmpDir) {
+			rmSync(cmpTmpDir, { recursive: true, force: true });
+			cmpTmpDir = undefined;
+		}
+	});
+
+	test("agyWarmCompactionBlocker validates freshness, model, hard cap, and branch coverage", () => {
+		const now = 1_000_000;
+		const baseSnap = {
+			alive: true,
+			attached: true,
+			sessionId: "acp-1",
+			currentModel: "gemini-helium",
+			bridgedTools: 10,
+			lastContextUsed: 740_000,
+			lastRequestAt: now - 10_000,
+			lastWarmAt: now - 10_000,
+			lastTurnOk: true,
+		};
+		const branchEntries = [
+			{ id: "e1", type: "message", message: { role: "user" } },
+			{ id: "e2", type: "message", message: { role: "assistant" } },
+			{ id: "e3", type: "message", message: { role: "user" } },
+			{ id: "e4", type: "custom", customType: "agy-acp-binding", data: { acpSessionId: "acp-1" } },
+			{ id: "e5", type: "message", message: { role: "assistant" } },
+			{ id: "e6", type: "custom_message" },
+		];
+
+		expect(
+			agyWarmCompactionBlocker({
+				snap: baseSnap,
+				modelId: "gemini-helium",
+				reason: "threshold",
+				aborted: false,
+				branchEntries,
+				firstKeptEntryId: "e3",
+				now,
+				env: {},
+			}),
+		).toBeUndefined();
+
+		// Trailing unsynced message AFTER firstKeptEntryId is kept verbatim, not summarized -> still allowed
+		expect(
+			agyWarmCompactionBlocker({
+				snap: baseSnap,
+				modelId: "gemini-helium",
+				reason: "manual",
+				aborted: false,
+				branchEntries,
+				firstKeptEntryId: "e6",
+				now,
+				env: {},
+			}),
+		).toBeUndefined();
+
+		expect(
+			agyWarmCompactionBlocker({
+				snap: baseSnap,
+				modelId: "gemini-helium",
+				reason: "overflow",
+				aborted: false,
+				branchEntries,
+				firstKeptEntryId: "e3",
+				now,
+				env: {},
+			}),
+		).toBe("overflow recovery");
+
+		expect(
+			agyWarmCompactionBlocker({
+				snap: { ...baseSnap, currentModel: "gemini-4-neon" },
+				modelId: "gemini-helium",
+				reason: "manual",
+				aborted: false,
+				branchEntries,
+				firstKeptEntryId: "e3",
+				now,
+				env: {},
+			}),
+		).toBe("active model differs from ACP session");
+
+		expect(
+			agyWarmCompactionBlocker({
+				snap: { ...baseSnap, lastWarmAt: now - 120_000, lastRequestAt: now - 120_000 },
+				modelId: "gemini-helium",
+				reason: "manual",
+				aborted: false,
+				branchEntries,
+				firstKeptEntryId: "e3",
+				now,
+				env: {},
+			}),
+		).toBe("cache entry likely expired");
+
+		// PI_CACHE_COMPACTION_MAX_AGE_SEC overrides default deadline
+		expect(
+			agyWarmCompactionBlocker({
+				snap: { ...baseSnap, lastWarmAt: now - 120_000, lastRequestAt: now - 120_000 },
+				modelId: "gemini-helium",
+				reason: "manual",
+				aborted: false,
+				branchEntries,
+				firstKeptEntryId: "e3",
+				now,
+				env: { PI_CACHE_COMPACTION_MAX_AGE_SEC: "300" },
+			}),
+		).toBeUndefined();
+
+		// Near AGY 75% hard clamp (786,432 - 10,000 = 776,432) must bail out
+		expect(
+			agyWarmCompactionBlocker({
+				snap: { ...baseSnap, lastContextUsed: 778_000 },
+				modelId: "gemini-helium",
+				reason: "manual",
+				aborted: false,
+				branchEntries,
+				firstKeptEntryId: "e3",
+				now,
+				env: {},
+			}),
+		).toBe("context already near AGY auto-compact ceiling");
+
+		// Unsynced message strictly before firstKeptEntryId must bail out
+		const withUnsynced = [
+			...branchEntries,
+			{ id: "e7", type: "message", message: { role: "user" } },
+			{ id: "e8", type: "message", message: { role: "assistant" } },
+		];
+		expect(
+			agyWarmCompactionBlocker({
+				snap: baseSnap,
+				modelId: "gemini-helium",
+				reason: "manual",
+				aborted: false,
+				branchEntries: withUnsynced,
+				firstKeptEntryId: "e8",
+				now,
+				env: {},
+			}),
+		).toBe("unsynced messages to summarize");
+	});
+
+	test("compactSession runs warm on attached ACP session, rejects tools/invalid replies, forks cleanly after failed compaction, and detects 1.6.3 unavailable-model errors", async () => {
+		cmpTmpDir = mkdtempSync(join(tmpdir(), "agy-acp-compact-"));
+		const fakeAgent = join(cmpTmpDir, "fake-compact.mjs");
+		writeFileSync(
+			fakeAgent,
+			`
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let nextSess = 1;
+let compactAttempt = 0;
+
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: "fake-agy", version: "1.6.4" },
+        agentCapabilities: {
+          mcpCapabilities: { http: true },
+          sessionCapabilities: { resume: {}, fork: {}, close: {} },
+          _meta: { antigravity: { systemPrompt: { append: true }, turnUsage: true } },
+        },
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/new" || msg.method === "session/fork") {
+    const sid = (msg.method === "session/fork" ? "fork-" : "sess-") + nextSess++;
+    const mcp = msg.params?.mcpServers?.[0];
+    if (mcp) {
+      await fetch(mcp.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", Authorization: mcp.headers[0].value },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }).catch(() => {});
+    }
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: sid,
+        configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "gemini-helium", options: [{ value: "gemini-helium", name: "Helium" }] }],
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/close") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    const text = (msg.params.prompt || []).map((b) => b.text || "").join("");
+    if (text.includes("UNAVAILABLE_TRIGGER")) {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "This model is unavailable for your account or license." } } } });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { totalTokens: 0 } } });
+      return;
+    }
+    if (text.includes("Cache keepalive ping")) {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "usage_update",
+            used: 400_100,
+            size: 1_048_576,
+            _meta: { antigravity: { turnUsage: { inputTokens: 2300, outputTokens: 8, cachedReadTokens: 397_800, totalTokens: 400_108 } } },
+          },
+        },
+      });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+    if (text.includes("CHECKPOINT_SUMMARY")) {
+      compactAttempt += 1;
+      if (compactAttempt === 1) {
+        // Attempt 1: bad summary without ## Goal -> must detach & mark mustFork
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Not a valid checkpoint" } } } });
+        send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+        return;
+      }
+      if (compactAttempt === 2) {
+        // Attempt 2: tries to call a tool -> must reject
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", name: "read_file" } } });
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "## Goal\\nFoo" } } } });
+        send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+        return;
+      }
+      // Attempt 3: warm 99.5% cached valid summary!
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: sid,
+          update: {
+            sessionUpdate: "usage_update",
+            used: 735_000,
+            size: 1_048_576,
+            _meta: { antigravity: { turnUsage: { inputTokens: 2500, outputTokens: 1200, cachedReadTokens: 731_300, thoughtTokens: 400, totalTokens: 735_000 } } },
+          },
+        },
+      });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "## Goal\\nShip warm compaction\\n\\n## Progress\\n### Done\\n- [x] Tested" } } } });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: "usage_update",
+          used: 400_000,
+          size: 1_048_576,
+          _meta: { antigravity: { turnUsage: { inputTokens: 400_000, outputTokens: 20, cachedReadTokens: 0, totalTokens: 400_020 } } },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", messageId: "msg-" + sid, content: { type: "text", text: "ok:" + sid } } } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+		);
+
+		let lastSavedBinding: any;
+		cmpManager = new AgyAcpManager({
+			clientFactory: (opts) => new AcpClient({ ...opts, binary: process.execPath, args: [fakeAgent] }),
+			onBindingSaved: (rec) => {
+				lastSavedBinding = rec;
+			},
+		});
+
+		// Turn 1 establishes sess-1 and sets lastWarmAt
+		const t1 = await cmpManager
+			.streamSimple(
+				heliumModel,
+				normalizeContext({ systemPrompt: "Sys", tools: SAMPLE_TOOLS, messages: [{ role: "user", content: "Turn 1", timestamp: 1 }] }),
+				{ sessionId: "pi-cmp" },
+			)
+			.result();
+		expect(t1.stopReason).toBe("stop");
+		expect(lastSavedBinding?.mustFork).toBeUndefined();
+		const initialWarmAt = cmpManager.getSnapshot("pi-cmp").lastWarmAt ?? 0;
+		expect(initialWarmAt).toBeGreaterThan(0);
+
+		// Keep-alive hit refreshes lastWarmAt
+		await new Promise((r) => setTimeout(r, 15));
+		const pingRes = await cmpManager.pingSession("pi-cmp", heliumModel);
+		expect(pingRes.kind).toBe("hit");
+		expect((cmpManager.getSnapshot("pi-cmp").lastWarmAt ?? 0)).toBeGreaterThan(initialWarmAt);
+
+		// Attempt 1: validation fails -> detaches sess-1 and persists mustFork for restart safety
+		const bad = await cmpManager.compactSession("pi-cmp", heliumModel, "CHECKPOINT_SUMMARY", {
+			validate: (txt) => (txt.includes("## Goal") ? undefined : "missing goal"),
+		});
+		expect(bad).toEqual({ ok: false, reason: "missing goal" });
+		expect(cmpManager.getSnapshot("pi-cmp").attached).toBe(false);
+		expect(lastSavedBinding?.mustFork).toBe(true);
+		expect(lastSavedBinding?.lastMessageId).toBe("msg-sess-1");
+
+		// Next real turn MUST fork cleanly (fork-2) instead of reusing polluted sess-1!
+		const t2 = await cmpManager
+			.streamSimple(
+				heliumModel,
+				normalizeContext({
+					systemPrompt: "Sys",
+					tools: SAMPLE_TOOLS,
+					messages: [{ role: "user", content: "Turn 1", timestamp: 1 }, t1, { role: "user", content: "Turn 2", timestamp: 2 }],
+				}),
+				{ sessionId: "pi-cmp" },
+			)
+			.result();
+		expect((t2.content.find((b) => b.type === "text") as any).text).toBe("ok:fork-2");
+
+		// Attempt 2: model attempts a tool call -> must reject
+		const toolReject = await cmpManager.compactSession("pi-cmp", heliumModel, "CHECKPOINT_SUMMARY");
+		expect(toolReject).toEqual({ ok: false, reason: "summary request attempted to call a tool" });
+
+		// Turn 3 forks to fork-3, then Attempt 3 succeeds with 99.5% warm cache!
+		const t3 = await cmpManager
+			.streamSimple(
+				heliumModel,
+				normalizeContext({
+					systemPrompt: "Sys",
+					tools: SAMPLE_TOOLS,
+					messages: [
+						{ role: "user", content: "Turn 1", timestamp: 1 },
+						t1,
+						{ role: "user", content: "Turn 2", timestamp: 2 },
+						t2,
+						{ role: "user", content: "Turn 3", timestamp: 3 },
+					],
+				}),
+				{ sessionId: "pi-cmp" },
+			)
+			.result();
+		expect((t3.content.find((b) => b.type === "text") as any).text).toBe("ok:fork-3");
+
+		const good = await cmpManager.compactSession("pi-cmp", heliumModel, "CHECKPOINT_SUMMARY", {
+			validate: (txt) => (txt.includes("## Goal") ? undefined : "missing goal"),
+		});
+		expect(good.ok).toBe(true);
+		if (good.ok) {
+			expect(good.acpSessionId).toBe("fork-3");
+			expect(good.text).toContain("## Goal");
+			expect(good.usage.cacheRead).toBe(731_300);
+			expect(good.usage.input).toBe(2_500);
+			expect(good.usage.cost.total).toBeGreaterThan(0);
+		}
+		expect(cmpManager.getSnapshot("pi-cmp").attached).toBe(false);
+
+		// AGY 1.6.3 unavailable-model error with totalTokens=0 is classified as non-retryable error
+		const unavail = await cmpManager
+			.streamSimple(
+				heliumModel,
+				normalizeContext({ systemPrompt: "Sys", tools: SAMPLE_TOOLS, messages: [{ role: "user", content: "UNAVAILABLE_TRIGGER", timestamp: 4 }] }),
+				{ sessionId: "pi-unavail" },
+			)
+			.result();
+		expect(unavail.stopReason).toBe("error");
+		expect(unavail.errorMessage).toContain("Antigravity model unavailable:");
 	});
 });

@@ -16,6 +16,7 @@ import {
 	CACHE_PING_ENTRY,
 	type CachePing,
 	KeepAlive,
+	idleTtlThresholdSec,
 	logPrefixBreak,
 	pingBudget,
 	pingStreamOptions,
@@ -85,6 +86,20 @@ export default function promptCache(pi: ExtensionAPI) {
 	pi.on("agent_start", () => keepAlive.turn(true));
 	pi.on("agent_settled", () => keepAlive.turn(false));
 	pi.events.on(AGENT_RUNS_CHANNEL, (runs) => keepAlive.backgroundRuns(liveRuns(runs)));
+	if (!child) {
+		pi.events.on(CACHE_PING_CHANNEL, (raw) => {
+			const ping = raw as Partial<CachePing> | undefined;
+			if (!ping || typeof ping.provider !== "string" || typeof ping.model !== "string") return;
+			if (ping.provider !== "antigravity" && ping.provider !== "deepseek" && ping.provider !== "fireworks") return;
+			const key = `${ping.provider}/${ping.model}`;
+			const cr = ping.usage?.cacheRead ?? 0;
+			if (lastUsage && lastUsage.key === key) {
+				lastUsage = { key, cacheRead: Math.max(lastUsage.cacheRead, cr), at: Date.now() };
+			} else if (cr > 0) {
+				lastUsage = { key, cacheRead: cr, at: Date.now() };
+			}
+		});
+	}
 
 	pi.on("context", (event) => {
 		contextMessages = event.messages;
@@ -142,12 +157,13 @@ export default function promptCache(pi: ExtensionAPI) {
 			const inp = message.usage.input ?? 0;
 			if (lastUsage && lastUsage.key === key && lastUsage.cacheRead > 30_000 && cr < lastUsage.cacheRead * 0.5 && inp > 10_000) {
 				const gapSec = Math.round((now - lastUsage.at) / 1000);
+				const ttlSec = idleTtlThresholdSec(provider, modelId);
 				logPrefixBreak({
 					at: new Date(now).toISOString(),
 					session: ctx.sessionManager.getSessionId(),
 					provider,
 					model: modelId,
-					part: gapSec > 60 ? "idle_ttl" : "unexpected_drop",
+					part: gapSec > ttlSec ? "idle_ttl" : "unexpected_drop",
 					gapSec,
 					prevCacheRead: lastUsage.cacheRead,
 					cacheRead: cr,

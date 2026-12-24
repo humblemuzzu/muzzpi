@@ -28,7 +28,7 @@ import {
 	type McpBridgeRoute,
 	type McpToolResult,
 } from "./mcp-bridge";
-import { mapThinkingLevelToAcp, stripEffortSuffix } from "./models";
+import { AGY_COMPACT_HARD_CAP_MARGIN, agyHardCompactCeiling, mapThinkingLevelToAcp, stripEffortSuffix } from "./models";
 import { AcpClient, type AcpClientOptions } from "./process";
 import {
 	flattenConfigChoices,
@@ -66,6 +66,11 @@ const MCP_PRELOAD_RETRY_WAIT_MS = 1_000;
 const PING_TIMEOUT_MS = 20_000;
 const PING_CANCEL_ABORT_MS = 2_500;
 const PING_DRAIN_TIMEOUT_MS = 3_000;
+const COMPACT_TIMEOUT_MS = 120_000;
+
+export type AgyCompactResult =
+	| { ok: true; text: string; usage: Usage; acpSessionId: string }
+	| { ok: false; reason: string; aborted?: boolean };
 
 export interface PersistedAgyBinding {
 	piSessionId: string;
@@ -76,6 +81,7 @@ export interface PersistedAgyBinding {
 	systemHash: string;
 	toolsSignature: string;
 	lastMessageId?: string;
+	mustFork?: boolean;
 }
 
 export interface AgySessionBinding {
@@ -96,6 +102,7 @@ export interface AgySessionBinding {
 	allowEndFork?: boolean;
 	lastContextUsed?: number;
 	lastRequestAt?: number;
+	lastWarmAt?: number;
 	lastTurnOk?: boolean;
 }
 
@@ -112,6 +119,7 @@ export interface AgyRuntimeSnapshot {
 	bridgedTools: number;
 	lastContextUsed?: number;
 	lastRequestAt?: number;
+	lastWarmAt?: number;
 	lastTurnOk?: boolean;
 }
 
@@ -379,6 +387,9 @@ function mapStopReason(stopReason: string | undefined): AssistantMessage["stopRe
 	}
 }
 
+const MODEL_UNAVAILABLE_RE =
+	/model is unavailable for your|unavailable for your (?:account|license|plan|organization)|not available for your (?:account|license|plan|organization)|not enabled for your (?:organization|account|project)/i;
+
 function normalizeQuotaMessage(message: string): string {
 	const cleaned = message.replace(/\s+/g, " ").trim();
 	if (/quota exceeded/i.test(cleaned)) return cleaned;
@@ -388,6 +399,9 @@ function normalizeQuotaMessage(message: string): string {
 		)
 	) {
 		return `Antigravity quota exceeded: ${cleaned}`;
+	}
+	if (MODEL_UNAVAILABLE_RE.test(cleaned)) {
+		return `Antigravity model unavailable: ${cleaned}`;
 	}
 	return cleaned;
 }
@@ -407,7 +421,10 @@ function detectPromptFailure(result: AcpPromptResult, responseText: string): str
 	}
 	if ((result.usage?.totalTokens ?? 0) === 0) {
 		const trimmed = responseText.trim();
-		if (/^Usage Limit Reached\b[\s\S]*\bYou have reached your current quota/i.test(trimmed)) {
+		if (
+			/^Usage Limit Reached\b[\s\S]*\bYou have reached your current quota/i.test(trimmed) ||
+			MODEL_UNAVAILABLE_RE.test(trimmed)
+		) {
 			return normalizeQuotaMessage(trimmed);
 		}
 	}
@@ -503,6 +520,7 @@ export class AgyAcpManager {
 			bridgedTools: binding?.route?.tools.length ?? 0,
 			lastContextUsed: binding?.lastContextUsed,
 			lastRequestAt: binding?.lastRequestAt,
+			lastWarmAt: binding?.lastWarmAt,
 			lastTurnOk: binding?.lastTurnOk,
 		};
 	}
@@ -551,6 +569,7 @@ export class AgyAcpManager {
 		}
 
 		const sessionId = binding.acpSessionId;
+		const pingStartAt = Date.now();
 		let cancelled = false;
 		let timedOut = false;
 		let forcedLocalAbort = false;
@@ -639,12 +658,15 @@ export class AgyAcpManager {
 			if (lastContextUsed && lastContextUsed > 0 && binding.attached) {
 				binding.lastContextUsed = lastContextUsed;
 			}
+			if (cacheHit && binding.attached) {
+				binding.lastWarmAt = pingStartAt;
+			}
 			return cacheHit ? { kind: "hit", usage } : { kind: "miss", usage };
 		} catch (err) {
 			if (timedOut) return { kind: "terminal" };
 			if (cancelled || signal?.aborted) return { kind: "cancelled" };
 			const msg = err instanceof Error ? err.message : String(err);
-			if (/quota|credit|usage limit|refus|auth|session not found/i.test(msg)) {
+			if (/quota|credit|usage limit|refus|auth|session not found/i.test(msg) || MODEL_UNAVAILABLE_RE.test(msg)) {
 				return { kind: "terminal" };
 			}
 			return { kind: "transient" };
@@ -664,6 +686,202 @@ export class AgyAcpManager {
 				binding.route?.dispose();
 				this.bindings.delete(sessionKey);
 			}
+			resolveDone();
+		}
+	}
+
+	/**
+	 * Runs a checkpoint summarization prompt directly on the warm attached ACP session
+	 * so compaction reads from Google's KV cache instead of opening a cold ephemeral session.
+	 * Always detaches and closes the old ACP session afterward so a failed or aborted
+	 * checkpoint prompt can never leak into a later normal turn.
+	 */
+	async compactSession(
+		sessionKey: string,
+		model: Model<Api>,
+		instruction: string,
+		options?: {
+			signal?: AbortSignal;
+			timeoutMs?: number;
+			validate?: (text: string) => string | undefined;
+		},
+	): Promise<AgyCompactResult> {
+		if (options?.signal?.aborted) return { ok: false, reason: "aborted", aborted: true };
+		await this.drainActivePing(sessionKey);
+		if (options?.signal?.aborted) return { ok: false, reason: "aborted", aborted: true };
+
+		const client = this.client;
+		const binding = this.bindings.get(sessionKey);
+		if (!client?.isAlive || !binding?.attached || !binding.lastTurnOk) {
+			return { ok: false, reason: "no live AGY ACP session" };
+		}
+		if (this.activeTurns.has(sessionKey) || this.activePings.has(sessionKey)) {
+			return { ok: false, reason: "AGY ACP session is busy" };
+		}
+		const targetBase = stripEffortSuffix(model.id);
+		if (binding.currentModel && stripEffortSuffix(binding.currentModel) !== targetBase) {
+			return { ok: false, reason: "active model differs from ACP session" };
+		}
+		const hardCap = agyHardCompactCeiling(model.id);
+		if (binding.lastContextUsed !== undefined && binding.lastContextUsed >= hardCap - AGY_COMPACT_HARD_CAP_MARGIN) {
+			return { ok: false, reason: "context already near AGY auto-compact ceiling" };
+		}
+
+		const sessionId = binding.acpSessionId;
+		const timeoutMs = options?.timeoutMs ?? COMPACT_TIMEOUT_MS;
+		let cancelled = false;
+		let timedOut = false;
+		let calledTools = false;
+		let text = "";
+		let lastContextUsed: number | undefined;
+		let latestTurnUsage: AcpPromptUsage | undefined;
+		const rpcAbort = new AbortController();
+		let cancelFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+		const unsub = this.onSessionUpdate((notification) => {
+			if (notification.sessionId !== sessionId) return;
+			const update = notification.update;
+			if (update.sessionUpdate === "agent_message_chunk") {
+				const chunk =
+					isRecord(update.content) && typeof update.content.text === "string"
+						? update.content.text
+						: "";
+				text += chunk;
+			} else if (update.sessionUpdate === "usage_update") {
+				if (typeof update.used === "number" && Number.isFinite(update.used) && update.used > 0) {
+					lastContextUsed = update.used;
+				}
+				const tu = extractTurnUsage(update as Record<string, unknown>);
+				if (tu) latestTurnUsage = tu;
+			} else if (update.sessionUpdate === "tool_call") {
+				calledTools = true;
+			}
+		});
+
+		const cancel = (fromTimeout = false) => {
+			if (cancelled) return;
+			cancelled = true;
+			if (fromTimeout) timedOut = true;
+			unsub();
+			client.cancel(sessionId);
+			cancelFallbackTimer = setTimeout(() => {
+				rpcAbort.abort();
+			}, PING_CANCEL_ABORT_MS);
+			cancelFallbackTimer.unref?.();
+		};
+		const onAbort = () => cancel(false);
+		options?.signal?.addEventListener("abort", onAbort, { once: true });
+		const timeoutTimer = setTimeout(() => cancel(true), timeoutMs);
+		timeoutTimer.unref?.();
+
+		let resolveDone!: () => void;
+		const donePromise = new Promise<void>((r) => {
+			resolveDone = r;
+		});
+		const entry = { promise: donePromise, cancel: () => cancel(false) };
+		this.activePings.set(sessionKey, entry);
+		this.pingSessionIds.add(sessionId);
+
+		let succeeded = false;
+		try {
+			const result = await client.prompt(
+				sessionId,
+				[{ type: "text", text: instruction }],
+				rpcAbort.signal,
+			);
+			if (timedOut) return { ok: false, reason: "compaction prompt timed out" };
+			if (cancelled || options?.signal?.aborted) {
+				return { ok: false, reason: "aborted", aborted: true };
+			}
+			if (calledTools) {
+				return { ok: false, reason: "summary request attempted to call a tool" };
+			}
+			const failure = detectPromptFailure(result, text);
+			if (failure) {
+				return { ok: false, reason: failure };
+			}
+			if (result.stopReason === "cancelled") {
+				return { ok: false, reason: "summary request was cancelled" };
+			}
+			if (result.stopReason === "max_tokens" || result.stopReason === "max_turn_requests") {
+				return { ok: false, reason: `summary request ended with ${result.stopReason}` };
+			}
+			const trimmed = text.trim();
+			if (!trimmed) {
+				return { ok: false, reason: "summary reply was empty" };
+			}
+			const invalidReason = options?.validate?.(trimmed);
+			if (invalidReason) {
+				return { ok: false, reason: invalidReason };
+			}
+
+			const scratch: AssistantMessage = {
+				role: "assistant",
+				content: [],
+				api: model.api,
+				provider: model.provider,
+				model: model.id,
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: "stop",
+				timestamp: Date.now(),
+			};
+			applyAcpUsage(
+				scratch,
+				latestTurnUsage ?? result.usage,
+				lastContextUsed,
+				model,
+				Boolean(latestTurnUsage),
+			);
+			succeeded = true;
+			return { ok: true, text: trimmed, usage: scratch.usage, acpSessionId: sessionId };
+		} catch (err) {
+			if (timedOut) return { ok: false, reason: "compaction prompt timed out" };
+			if (cancelled || options?.signal?.aborted) {
+				return { ok: false, reason: "aborted", aborted: true };
+			}
+			return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+		} finally {
+			clearTimeout(timeoutTimer);
+			if (cancelFallbackTimer) clearTimeout(cancelFallbackTimer);
+			unsub();
+			options?.signal?.removeEventListener("abort", onAbort);
+			this.pingSessionIds.delete(sessionId);
+			if (this.activePings.get(sessionKey) === entry) {
+				this.activePings.delete(sessionKey);
+			}
+			if (this.bindings.get(sessionKey) === binding) {
+				binding.attached = false;
+				binding.lastTurnOk = false;
+				binding.route?.dispose();
+				binding.route = undefined;
+				if (binding.lastMessageId) {
+					binding.mustFork = true;
+					// Persist mustFork when compaction did not complete so abort -> exit -> `pi -c` forks cleanly before the aborted prompt.
+					if (!succeeded) {
+						this.onBindingSaved?.({
+							piSessionId: sessionKey,
+							acpSessionId: binding.acpSessionId,
+							cwd: binding.cwd,
+							syncedCount: binding.syncedCount,
+							prefixHash: binding.prefixHash,
+							systemHash: binding.systemHash,
+							toolsSignature: binding.toolsSignature,
+							lastMessageId: binding.lastMessageId,
+							mustFork: true,
+						});
+					}
+				} else {
+					this.bindings.delete(sessionKey);
+				}
+			}
+			void client.closeSession(sessionId);
 			resolveDone();
 		}
 	}
@@ -1142,6 +1360,7 @@ export class AgyAcpManager {
 									binding.syncedCount = nextTranscript.length;
 									binding.prefixHash = hashPrefix(nextTranscript, nextTranscript.length);
 									binding.lastMessageId = msgId;
+									binding.lastWarmAt = binding.lastRequestAt ?? Date.now();
 									binding.lastTurnOk = true;
 									this.onBindingSaved?.({
 										piSessionId: sessionKey,
@@ -1665,6 +1884,7 @@ export class AgyAcpManager {
 					binding.syncedCount = nextTranscript.length;
 					binding.prefixHash = hashPrefix(nextTranscript, nextTranscript.length);
 					binding.lastMessageId = msgId;
+					binding.lastWarmAt = binding.lastRequestAt ?? Date.now();
 					binding.lastTurnOk = true;
 					this.onBindingSaved?.({
 						piSessionId: sessionKey,

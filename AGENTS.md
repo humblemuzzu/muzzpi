@@ -94,7 +94,7 @@ sub-agents keep pi's 5m; a response served from extra usage drops it to 5m. Knob
 re-reads the entry (`max_tokens: 1`) at 90% of its TTL (the payload's label or the reply's
 `cacheWrite1h` receipt, the shorter), never past 95%, never for an idle session, until the reads
 cost one rebuild. Reads are `cache-ping` entries: `/stats` and a child's run usage count them, the
-child stall watchdog does not. **Keep pi's `cacheWarming` off**: it would double the reads. Compaction (parent only) replays the capture plus a summary instruction (`cache-compaction.ts`); any doubt runs pi's own. 1M models compact at 970k (`reserve = window − 970k`), except `antigravity/*` which reserves 65,536 tokens (`AGY_CLI_AUTO_COMPACT_OVERRIDE=983040`, compacting at 983,040 on Gemini 1M and 934,464 on Claude 5.5). `cache-report.py`, `cache/prefix-breaks.jsonl`, and `PI_ANTHROPIC_METER_LOG=<file>` diagnose breaks and meter state.
+child stall watchdog does not. **Keep pi's `cacheWarming` off**: it would double the reads. Compaction (parent only) replays the capture plus a summary instruction (`cache-compaction.ts`); any doubt runs pi's own. 1M models compact at 970k (`reserve = window − 970k`), except `antigravity/*` which compacts warm at 740k on Gemini 1M (`reserve = 308,576`) and 710k on Claude 5.5 (`reserve = 290,000`) under AGY's hard 75% clamp (`AGY_CLI_AUTO_COMPACT_OVERRIDE=75%`). `cache-report.py`, `cache/prefix-breaks.jsonl`, and `PI_ANTHROPIC_METER_LOG=<file>` diagnose breaks and meter state.
 
 ### System prompt assembly
 
@@ -230,7 +230,7 @@ holds other installers' TypeScript, leave it: `herdr-agent-state.ts` (herdr),
 | `deepseek-peak/` | Editor border clock shown only while DeepSeek is active; `CHINA_HOLIDAYS` (in `stats/core/`) needs each November's notice |
 | `local-model.ts` | `/local` (`ollama`) and `/llama` (`llama.cpp`): replaces prompt with bare crib; never widen those two gates |
 | `nexus/` | Fireworks Nexus: `Nexus Auto → <served> · N t/s` footer from `message.responseModel` + `usage.output`; Ultra-fast badge (2-min poll, `NEXUS_ULTRAFAST_STATUS=0` off); `/nexus` (status/models/connect); `/rate` (Signals API). Parent only; `fireworks-nexus` (what `nexus pi` installs) is retired in `install.sh` |
-| `agy-acp/` | Safe-mode `antigravity/*` provider over unmodified `agy acp --disable-telemetry` (no `--agent`/`excludeDefaultComponents`, no token access), Option B loopback MCP bridge (18 eager + lazy + 120s `pi_poll_tool`), 983k ceiling (65,536 reserve), per-turn `session/fork`, background pre-warm, `/agy` + model-aware quota HUD; see `extensions/agy-acp/README.md` |
+| `agy-acp/` | Safe-mode `antigravity/*` provider over unmodified `agy acp --disable-telemetry` (no `--agent`/`excludeDefaultComponents`, no token access), Option B loopback MCP bridge (18 eager + lazy + 120s `pi_poll_tool`), 740k/710k warm-cache compaction under AGY's 75% cap, per-turn `session/fork`, background keep-alive & pre-warm, `/agy` + model-aware quota HUD; see `extensions/agy-acp/README.md` |
 | `ideas/` | `<agent dir>/ideas/*.jsonl` is append-only user data (`.md` views regenerated); `cli.js` is herdr's ⌘I popup. Parent only |
 | `focus/` | `/focus` (Ctrl+Shift+H): reads pi-tui's private chat height (`verify-patches.sh` checks it), forwards unowned keys to editor; goal prompts must build from `tools/lib/injected-prompts.ts`. Parent only |
 | `goal/` | Vendored pi-codex-goal (`pi-codex-goal` entry type must stay for old sessions); merge upstream via `port-harness/goal-upstream-tests.mjs`; post-stop continuations rewrite once as `context_edit` |

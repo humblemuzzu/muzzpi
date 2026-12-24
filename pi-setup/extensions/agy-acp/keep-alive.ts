@@ -8,7 +8,7 @@ export const AGY_KEEPALIVE_PROMPT =
 // Live agy 1.6.2 measurement: AGY re-bills ~2.3k uncached tokens per turn (GH #2155) plus a tiny reply.
 const AGY_PING_UNCACHED_OVERHEAD = 2_400;
 const AGY_PING_OUTPUT_ESTIMATE = 40;
-const MAX_REBUILD_BUDGET_FRACTION = 0.6;
+const MAX_REBUILD_BUDGET_FRACTION = 0.7;
 const BUSY_RETRY_MS = 250;
 
 export interface AgyKeepAlivePolicy {
@@ -20,46 +20,46 @@ export interface AgyKeepAlivePolicy {
 
 const POLICIES: Readonly<Record<string, AgyKeepAlivePolicy>> = {
 	"gemini-4-neon": {
-		intervalMs: 12 * 60_000,
-		deadlineMs: 16 * 60_000,
+		intervalMs: 10 * 60_000,
+		deadlineMs: 14 * 60_000,
 		minPromptTokens: 80_000,
-		maxPings: 10,
+		maxPings: 12,
 	},
 	"gemini-pro-orchestrator-neon": {
-		intervalMs: 12 * 60_000,
-		deadlineMs: 16 * 60_000,
+		intervalMs: 10 * 60_000,
+		deadlineMs: 14 * 60_000,
 		minPromptTokens: 80_000,
-		maxPings: 10,
+		maxPings: 12,
 	},
 	"gemini-helium": {
 		intervalMs: 75_000,
 		deadlineMs: 95_000,
 		minPromptTokens: 100_000,
-		maxPings: 8,
+		maxPings: 12,
 	},
 	"gemini-4-helium": {
 		intervalMs: 75_000,
 		deadlineMs: 95_000,
 		minPromptTokens: 100_000,
-		maxPings: 8,
+		maxPings: 12,
 	},
 	"gemini-4-hydrogen": {
 		intervalMs: 150_000,
 		deadlineMs: 210_000,
 		minPromptTokens: 100_000,
-		maxPings: 10,
+		maxPings: 12,
 	},
 	"gemini-4-carbon": {
 		intervalMs: 10 * 60_000,
 		deadlineMs: 14 * 60_000,
 		minPromptTokens: 80_000,
-		maxPings: 10,
+		maxPings: 12,
 	},
 	"gemini-pro-orchestrator": {
 		intervalMs: 10 * 60_000,
 		deadlineMs: 14 * 60_000,
 		minPromptTokens: 80_000,
-		maxPings: 10,
+		maxPings: 12,
 	},
 };
 
@@ -87,7 +87,7 @@ function priceTokens(model: Model<Api>, tokens: Partial<Usage>): number {
 }
 
 /**
- * Maximum keep-alive pings whose combined cost stays within 60% of the single
+ * Maximum keep-alive pings whose combined cost stays within 70% of the single
  * cold rebuild they prevent, accounting for AGY's ~2.4k uncached per-turn floor.
  */
 export function agyPingBudget(

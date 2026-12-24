@@ -136,14 +136,49 @@ function readBody(req: IncomingMessage): Promise<string> {
 	});
 }
 
-function toJsonSchema(parameters: unknown): Record<string, unknown> {
-	if (isRecord(parameters)) {
-		const schema: Record<string, unknown> = { ...parameters };
-		if (!schema.type) schema.type = "object";
-		if (!isRecord(schema.properties)) schema.properties = {};
-		return schema;
+export function toJsonSchema(parameters: unknown): Record<string, unknown> {
+	if (!isRecord(parameters)) {
+		return { type: "object", properties: {} };
 	}
-	return { type: "object", properties: {} };
+	const schema: Record<string, unknown> = { ...parameters };
+	if (!schema.type) schema.type = "object";
+	const hasComposition =
+		schema.$ref !== undefined ||
+		schema.allOf !== undefined ||
+		schema.anyOf !== undefined ||
+		schema.oneOf !== undefined;
+	const allowsAdditional =
+		schema.additionalProperties === true || isRecord(schema.additionalProperties);
+	if (!isRecord(schema.properties)) {
+		schema.properties = {};
+	} else {
+		const rawProps = schema.properties;
+		let hasNullProp = false;
+		for (const val of Object.values(rawProps)) {
+			if (val === null || val === undefined) {
+				hasNullProp = true;
+				break;
+			}
+		}
+		if (hasNullProp) {
+			const cleanProps: Record<string, unknown> = {};
+			for (const [k, v] of Object.entries(rawProps)) {
+				if (v !== null && v !== undefined) cleanProps[k] = v;
+			}
+			schema.properties = cleanProps;
+		}
+	}
+	// agy 1.6.4 disables uncomposed object tools whose `required` names a missing or null property.
+	if (!hasComposition && !allowsAdditional && Array.isArray(schema.required)) {
+		const props = schema.properties as Record<string, unknown>;
+		const filtered = schema.required.filter(
+			(key): key is string =>
+				typeof key === "string" && Object.prototype.hasOwnProperty.call(props, key),
+		);
+		if (filtered.length > 0) schema.required = filtered;
+		else delete schema.required;
+	}
+	return schema;
 }
 
 class BridgeRouteImpl implements McpBridgeRoute {

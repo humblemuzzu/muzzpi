@@ -76,6 +76,26 @@ export function pingStreamOptions(capture: CapturedRequest, payload: Record<stri
 	return { signal, maxRetries: 0, sessionId: capture.sessionId, disableContinuation: true, onPayload: () => payload };
 }
 
+/** Minimum idle gap (seconds) before a cache-read drop is classified as normal idle TTL expiry. */
+export function idleTtlThresholdSec(provider: string, modelId: string): number {
+	if (provider === "antigravity") {
+		const base = modelId.replace(/-(?:minimal|low|medium|high|xhigh|max)$/, "");
+		if (base === "gemini-helium" || base === "gemini-4-helium") return 90;
+		if (base === "gemini-4-hydrogen") return 180;
+		if (
+			base === "gemini-4-neon" ||
+			base === "gemini-pro-orchestrator-neon" ||
+			base === "gemini-4-carbon" ||
+			base === "gemini-pro-orchestrator"
+		) {
+			return 600;
+		}
+		if (base.startsWith("claude-")) return 300;
+		return 90;
+	}
+	return 60;
+}
+
 /** A request's cacheable parts as comparable hashes; breakpoints move every turn, so they are left out. */
 export interface PrefixDigest {
 	tools: string;

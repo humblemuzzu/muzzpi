@@ -34,7 +34,7 @@ const MAX_STDERR_BUF_CHARS = 64 * 1024;
 const MAX_SUBCOMMAND_OUTPUT_BYTES = 2 * 1024 * 1024;
 const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "::1"] as const;
 
-export const AGY_AUTO_COMPACT_OVERRIDE = "983040";
+export const AGY_AUTO_COMPACT_OVERRIDE = "75%";
 
 const liveChildGroups = new Set<number>();
 let exitHookRegistered = false;

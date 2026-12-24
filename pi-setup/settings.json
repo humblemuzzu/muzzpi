@@ -34,14 +34,14 @@
       "deepseek/deepseek-flash": { "reserveTokens": 30000 },
         "deepseek/deepseek-v4-pro": { "reserveTokens": 30000 },
       "openrouter/z-ai/glm-5.3-flash": { "reserveTokens": 78576 },
-      "antigravity/gemini-4-neon": { "reserveTokens": 65536 },
-      "antigravity/gemini-4-carbon": { "reserveTokens": 65536 },
-      "antigravity/gemini-helium": { "reserveTokens": 65536 },
-      "antigravity/gemini-4-hydrogen": { "reserveTokens": 65536 },
-      "antigravity/gemini-pro-orchestrator-neon": { "reserveTokens": 65536 },
-      "antigravity/gemini-pro-orchestrator": { "reserveTokens": 65536 },
-      "antigravity/claude-opus-5-5": { "reserveTokens": 65536 },
-      "antigravity/claude-sonnet-5-5": { "reserveTokens": 65536 }
+      "antigravity/gemini-4-neon": { "reserveTokens": 308576 },
+      "antigravity/gemini-4-carbon": { "reserveTokens": 308576 },
+      "antigravity/gemini-helium": { "reserveTokens": 308576 },
+      "antigravity/gemini-4-hydrogen": { "reserveTokens": 308576 },
+      "antigravity/gemini-pro-orchestrator-neon": { "reserveTokens": 308576 },
+      "antigravity/gemini-pro-orchestrator": { "reserveTokens": 308576 },
+      "antigravity/claude-opus-5-5": { "reserveTokens": 290000 },
+      "antigravity/claude-sonnet-5-5": { "reserveTokens": 290000 }
     }
   },
   "cacheWarming": "off",

@@ -5,14 +5,24 @@ import { resolveAgyBinary, runAgyCommand } from "./process";
 export const AGY_PROVIDER_ID = "antigravity";
 export const AGY_API_ID = "antigravity-acp";
 
-// Reserve 65,536 tokens (Gemini's full max output) so Gemini 1M runs up to 983,040 tokens.
+// AGY silently clamps auto-compaction at 75% (786,432 Gemini / 750,000 Claude) and hits a 0%-cache
+// cliff above ~774k (GH #2565), so Pi compacts warm at 740k Gemini / 710k Claude before AGY clamps.
 export const GEMINI_CONTEXT_WINDOW = 1_048_576;
-export const GEMINI_COMPACT_RESERVE_TOKENS = 65_536;
+export const GEMINI_COMPACT_RESERVE_TOKENS = 308_576;
 export const GEMINI_COMPACT_CEILING = GEMINI_CONTEXT_WINDOW - GEMINI_COMPACT_RESERVE_TOKENS;
+export const AGY_GEMINI_HARD_COMPACT_CEILING = 786_432;
 export const CLAUDE_CONTEXT_WINDOW = 1_000_000;
 export const CLAUDE_MAX_TOKENS = 128_000;
-export const CLAUDE_COMPACT_RESERVE_TOKENS = 65_536;
+export const CLAUDE_COMPACT_RESERVE_TOKENS = 290_000;
 export const CLAUDE_COMPACT_CEILING = CLAUDE_CONTEXT_WINDOW - CLAUDE_COMPACT_RESERVE_TOKENS;
+export const AGY_CLAUDE_HARD_COMPACT_CEILING = 750_000;
+export const AGY_COMPACT_HARD_CAP_MARGIN = 10_000;
+
+export function agyHardCompactCeiling(modelId: string): number {
+	return modelId.startsWith("claude-")
+		? AGY_CLAUDE_HARD_COMPACT_CEILING
+		: AGY_GEMINI_HARD_COMPACT_CEILING;
+}
 
 const EFFORT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type AgyEffort = (typeof EFFORT_LEVELS)[number];
