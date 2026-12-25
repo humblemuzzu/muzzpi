@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "chrome-devtools": {
-      "description": "An isolated Chrome: navigate, click, fill, console, network, screenshots, performance traces, Lighthouse, heap snapshots. Load the paper-chrome skill first",
+      "description": "An isolated Chrome: navigate, click, fill, console, network, screenshots, performance traces, Lighthouse, heap snapshots. Load the doop-chrome skill first",
       "command": "npx",
       "cwd": "/tmp",
       "idleTimeout": 600,
@@ -29,8 +29,12 @@
       "url": "http://127.0.0.1:8089/mcp"
     },
     "paper": {
-      "description": "Paper Desktop, the design file open on this Mac: read and edit it. Load the paper-chrome skill first",
+      "description": "Paper Desktop, the design file open on this Mac: read and edit it",
       "url": "http://127.0.0.1:29979/mcp"
+    },
+    "doop": {
+      "description": "Self-hosted Doop design canvas (http://localhost:4400): canvases, frames, HTML designs, prototypes, screenshots, exports, comments and style guides. Run pi mcp login doop once after signing in",
+      "url": "http://localhost:4400/mcp"
     },
     "mobilebuildmcp": {
       "description": "Apple platform build and run: discover Xcode projects and schemes, build-and-run on a simulator or device, install/launch, runtime logs, screenshots and video, LLDB debugging, and accessibility-driven UI automation (snapshot, tap, type, swipe). xcodebuildmcp renamed to mobilebuildmcp",

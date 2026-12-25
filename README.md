@@ -292,7 +292,7 @@ note. Nothing stops an overnight run on a false alarm.
 
 13 skills load on demand: `review`, `dig` (debugging), `mat-tdd`,
 `mat-design`, `c-sqr` (strict code review), `dm-antislop`, `design-port`,
-`server-ops`, `tmux`, `chrome-cdp`, `paper-chrome`, `dataforseo`, `jev`.
+`server-ops`, `tmux`, `chrome-cdp`, `doop-chrome`, `dataforseo`, `jev`.
 
 ## Every tool
 
