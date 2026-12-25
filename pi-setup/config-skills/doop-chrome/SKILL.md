@@ -1,11 +1,11 @@
 ---
 name: doop-chrome
-description: "drive Doop (self-hosted design canvas via CLI and MCP) and the isolated Chrome DevTools MCP (v1.14.0): every verified command, flag, JSON shape, HTML/component/token gotcha, starter helper, and website extraction workflow. load before the first doop or mcp__chrome_devtools call."
+description: "drive Doop (self-hosted design canvas via CLI and MCP) and the isolated Chrome DevTools MCP (v1.17.0): every verified command, flag, JSON shape, HTML/component/token gotcha, starter helper, and website extraction workflow. load before the first doop or mcp__chrome_devtools call."
 ---
 
 # Doop + Chrome DevTools MCP
 
-Live-verified reference for driving the self-hosted **Doop** canvas (`http://localhost:4400`, Docker Compose stack at `~/Documents/Code stuff/Open Source/doop`) and **Chrome DevTools MCP v1.14.0** (`chrome-devtools`, codemode-only). Every command, flag, schema, and gotcha below was tested against the real running tools on macOS.
+Live-verified reference for driving the self-hosted **Doop** canvas (`http://localhost:4400`, Docker Compose stack at `~/Documents/Code stuff/Open Source/doop`) and **Chrome DevTools MCP v1.17.0** (`chrome-devtools`, codemode-only). Every command, flag, schema, and gotcha below was tested against the real running tools on macOS.
 
 ---
 
@@ -107,7 +107,7 @@ Use via `doop call <tool> …` (CLI-only — no Doop MCP entry is configured in 
 
 ---
 
-## 4. Chrome DevTools MCP (v1.14.0, 33 live-verified tools)
+## 4. Chrome DevTools MCP (v1.17.0, 38 tools)
 
 **Copy-paste starter helpers** (tested live in codemode — flat tool calls only!):
 ```js
@@ -128,7 +128,7 @@ const openTab = async (url, match, viewport = "1440x900x1") => {
 ```
 **Always read `pageId` from `list_pages`** (IDs increment with each tab). The last tab stays open (`about:blank`). **Always close tabs you open.**
 
-### Verified macOS / 1.14.0 gotchas
+### Verified macOS / 1.17.0 gotchas
 - **`resize_page(1440, 900)` silently clamps to `1200×863` on macOS.** Use `emulate({ pageId, viewport: "1440x900x1" })` (or `"1440x900x2"` for Retina; `"390x844x2,mobile,touch"` for mobile).
 - **`emulate` replaces ALL settings EXCEPT `extraHttpHeaders`.** Pass `viewport`, `colorScheme`, `prefersReducedMotion`, `forcedColors`, `prefersContrast`, `networkConditions`, `cpuThrottlingRate`, `geolocation`, and `userAgent` together in one call.
 - **Active emulation prepends banner lines to every response**, including errors. Check `isError === true`, never `startsWith("Error: ")`.
@@ -168,7 +168,7 @@ const openTab = async (url, match, viewport = "1440x900x1") => {
 `click {pageId, uid, dblClick?, includeSnapshot?}` · `hover {pageId, uid, includeSnapshot?}` · `fill {pageId, uid, value, includeSnapshot?}` (`"true"`/`"false"` for checkboxes/toggles/radios) · `fill_form {pageId, elements:[{uid,value}], includeSnapshot?}` (**prefer over multiple `fill` calls**) · `type_text {pageId, text, submitKey?}` · `press_key {pageId, key, includeSnapshot?}` · `drag {pageId, from_uid, to_uid, includeSnapshot?}` · `upload_file {pageId, uid, filePaths, includeSnapshot?}` (file input or trigger button) · `handle_dialog {pageId, action:"accept"\|"dismiss", promptText?}`.
 
 ### Audit and record
-`lighthouse_audit {pageId, device?:"desktop"\|"mobile", mode?:"navigation"\|"snapshot", outputDirPath?}` (~2 s snapshot / ~10 s navigation; scores Accessibility, Best Practices, SEO, and **Agentic Browsing**) · `performance_start_trace {pageId, reload?, autoStop?, ignoreCache?, filePath?}` → `performance_stop_trace {pageId, filePath?}` → `performance_analyze_insight {pageId, insightSetId:"NAVIGATION_0", insightName}` · `take_heapsnapshot {pageId, filePath}` (workspace path only) · `screencast_start {pageId, filePath?}` (`.mp4`, temp path if omitted) → `screencast_stop {pageId}`.
+`lighthouse_audit {pageId, device?:"desktop"\|"mobile", mode?:"navigation"\|"snapshot", outputDirPath?}` (~2 s snapshot / ~10 s navigation; scores Accessibility, Best Practices, SEO, and **Agentic Browsing**) · `performance_start_trace {pageId, reload?, autoStop?, ignoreCache?, filePath?}` → `performance_stop_trace {pageId, filePath?}` → `performance_analyze_insight {pageId, insightSetId:"NAVIGATION_0", insightName}` · `performance_analyze_custom_track {pageId, trackName, trackGroup?, min?, max?, pageSize?, pageIdx?}` · `take_heapsnapshot {pageId, filePath}` (workspace path only) · `screencast_start {pageId, filePath?, browserWindow?}` (`.mp4`, temp path if omitted) → `screencast_stop {pageId}` · DevTools UI & comments: `open_devtools {pageId}` (call first before comments!), `reveal_in_devtools {pageId, panelName?, uid?, reqid?}`, `get_devtools_comments {pageId, timeout?, includeTransmitted?}`, `resolve_devtools_comment {pageId, threadId, replyText?}`.
 
 **Built-in alternative:** the normal `screenshot` tool with `target:"https://url"` renders a whole page in a fresh logged-out browser as 2000px slices (~25–35k tokens). Use once per site; use `take_screenshot` for the rest.
 

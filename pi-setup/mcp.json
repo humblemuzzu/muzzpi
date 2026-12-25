@@ -7,7 +7,7 @@
       "idleTimeout": 600,
       "args": [
         "-y",
-        "chrome-devtools-mcp@1.14.0",
+        "chrome-devtools-mcp@1.17.0",
         "--isolated",
         "--no-usage-statistics",
         "--no-performance-crux"
@@ -27,10 +27,6 @@
     "astro": {
       "description": "Astro Mac app: App Store search, keyword suggestions, rankings and app data",
       "url": "http://127.0.0.1:8089/mcp"
-    },
-    "paper": {
-      "description": "Paper Desktop, the design file open on this Mac: read and edit it",
-      "url": "http://127.0.0.1:29979/mcp"
     },
     "mobilebuildmcp": {
       "description": "Apple platform build and run: discover Xcode projects and schemes, build-and-run on a simulator or device, install/launch, runtime logs, screenshots and video, LLDB debugging, and accessibility-driven UI automation (snapshot, tap, type, swipe). xcodebuildmcp renamed to mobilebuildmcp",

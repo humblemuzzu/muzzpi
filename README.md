@@ -221,8 +221,8 @@ Pick by what you need back:
 ## 05 · Codemode and 5 MCP servers
 
 **codemode** runs one script that makes dozens of tool calls, and reaches the
-MCP servers too: Chrome DevTools (isolated, telemetry off), crawlapi, Paper,
-Astro, Xcode builds. All 5 connect only when a script names them.
+MCP servers too: Chrome DevTools (isolated, telemetry off), crawlapi,
+Astro, Xcode builds. All 4 connect only when a script names them.
 
 ## 06 · Claude Max, billed to the plan
 
