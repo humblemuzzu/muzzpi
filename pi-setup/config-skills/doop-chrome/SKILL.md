@@ -95,7 +95,7 @@ doop status ""
 
 ## 3. Doop MCP tools (88 live tools)
 
-Use via `doop call <tool> …` or HTTP MCP (`http://localhost:4400/mcp`, after `pi mcp login doop`).
+Use via `doop call <tool> …` (CLI-only — no Doop MCP entry is configured in `mcp.json`; the server's HTTP `/mcp` endpoint is still reachable directly if ever needed).
 
 - **Canvases & pages:** `list_canvases`, `list_folders`, `create_folder`, `update_folder`, `delete_folder`, `create_canvas`, `update_canvas`, `duplicate_canvas`, `move_canvas`, `delete_canvas`, `get_canvas` (`view:"pages"|"layout"`), `create_canvas_page`, `set_canvas_pages` (requires `expectedPages`), `set_page_background`, `set_canvas_thumbnail`, `get_profile`, `get_guide`.
 - **Frames & history:** `create_frame`, `get_frame`, `set_frame_html`, `append_frame_html`, `edit_frame_html`, `update_frame`, `set_frame_approval`, `list_frame_versions`, `restore_frame_version`, `delete_frame`, `get_frame_screenshot`, `inspect_frame`, `export_frame`, `export_layer`.
