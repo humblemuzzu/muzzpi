@@ -79,10 +79,10 @@ doop status ""
    - After pushing a component, Doop rewrites the files (adding `data-doop-part="…"`). **Re-read the rewritten files before your next edit.**
    - Place instances in frames with `<doop-use component="Chip" label="Live"></doop-use>`. Raw `.html` files will not render `<doop-use>` in a browser — use `doop screenshot` or `doop expand`.
 2. **Always set explicit `width` and `height` on the root wrapper** when children use `position: absolute` or `overflow: clip`/`hidden`. Missing root dimensions collapse absolute layouts to `0×0` and screenshot blank white.
-3. **2000 native token cap per canvas (locally patched).** Upstream defaults to `500`; your local Doop container patches `shared/designTokens.ts` (`MAX_TOKENS = 2000`). `create_tokens` accepts max 200 per batch. Keep palettes in canvas tokens, never on a frame's `:root`.
+3. **Unlocked local limits (patched via `apply-local-patches.py`, documented in gitignored `DOOP-LOCAL.md`):** `5000` tokens/canvas (20 themes; `create_tokens` accepts max 200/batch), `2000` components, `300` pages/canvas, `200` frames/PDF, `50 MB` assets, `10 MB` frame HTML, `6×` export scale, `1000` uploads/min, local Ollama/webhook hosts allowed, warm 1 h canvas cache & 10 m Chromium idle. Keep palettes in canvas tokens, never on a frame's `:root`.
 4. **Themes:** use `set_token_themes` and `data-doop-theme` on frames instead of copying frames with hardcoded colors.
 5. **Google Fonts:** add `<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=...&display=swap">` in `<head>` (Doop's Chromium allows `fonts.googleapis.com` and `fonts.gstatic.com`). List every weight and italic actually used (`300;400;500;600;700;800;900`) so Chromium never synthesizes/substitutes.
-6. **Assets:** upload via `doop asset upload <file>` (local Compose raises `MCP_UPLOADS_PER_MIN` to `600`; upstream default is `15`). Never embed large base64 `data:` URIs.
+6. **Assets:** upload via `doop asset upload <file>` (local Compose sets `MCP_UPLOADS_PER_MIN=1000`; upstream default is `15`). Never embed large base64 `data:` URIs.
 7. **`set_guidelines` schema:** requires `name` (lowercase slug: `a-z`, `0-9`, hyphens — `"smoke-guide"`, never `"Smoke Guide"`) and `markdown` (not `title`/`content`).
 8. **`delete_canvas` schema:** requires `name="<exact canvas name>"` (not `confirm:=true`).
 9. **Raw HTTP MCP (`http://localhost:4400/mcp`):** requires `agent_name` on every write tool call (missing `agent_name` returns `-32602`). `doop call` fills `canvas_id` and `agent_name` automatically.
@@ -238,7 +238,7 @@ grep -o 'fill="[^"]*"' logo.svg | sort | uniq -c
 ## 7. Brand board recipe (site → Doop)
 
 1. Extract census (5A), palette (5B), fonts (5C), motion (5D), assets (5E), component specs (5F), and icons (5G). One full-page screenshot on home, then 3–4 inner pages.
-2. `doop link --create "<Brand> — Brand System"`, then `doop tokens push tokens.json` (prefix `--brand-*` if multiple brands share one canvas; stay under 2000 native tokens).
+2. `doop link --create "<Brand> — Brand System"`, then `doop tokens push tokens.json` (prefix `--brand-*` if multiple brands share one canvas; local cap is 5000 native tokens).
 3. Upload downloaded images/SVGs once via `doop asset upload` and reuse the returned `http://localhost:4400/a/...` URLs.
 4. Build 1440px-wide frames (`designs/00-cover.html` … `09-voice.html`), explicit root `width`/`height` for absolute layouts, Google Fonts `<link>` with exact weights:
    `00 Cover` · `01 Logo` · `02 Color` · `03 Type` · `04 Icons & ornaments` · `05 Mascot / illustration` · `06 Photography / product` · `07 Components` · `08 Layout / shape / motion` · `09 Voice`.
