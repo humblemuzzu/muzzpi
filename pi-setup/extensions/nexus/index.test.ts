@@ -201,17 +201,13 @@ describe("Nexus footer and headers", () => {
 		expect(ext.statuses.filter(([key]) => key === "nexus-auto").at(-1)).toEqual(["nexus-auto", "Nexus Auto → claude-opus-5-5"]);
 	});
 
-	test("a direct Fireworks model shows itself with the turn's generated tokens per second", async () => {
+	test("a direct Fireworks model names itself with no speed figure in the status line", async () => {
 		const id = "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast";
 		const ext = load({ branch: [], model: { provider: "fireworks", id, name: "deepseek-flash-UF✨" } });
-		ext.emit("before_provider_request");
-		await Bun.sleep(120);
-		ext.emit("message_end", { message: { role: "assistant", provider: "fireworks", model: id, stopReason: "stop", usage: { output: 600 } } });
-		const line = ext.statuses.filter(([key]) => key === "nexus-auto").at(-1)![1]!;
-		expect(line).toMatch(/^deepseek-flash-UF✨ · [0-9,]+ t\/s$/);
-		const tps = Number(line.match(/· ([0-9,]+) t\/s/)![1].replace(/,/g, ""));
-		expect(tps).toBeGreaterThan(500);
-		expect(tps).toBeLessThan(20000);
+		await ext.emit("message_end", {
+			message: { role: "assistant", provider: "fireworks", model: id, stopReason: "stop", usage: { output: 600 }, durationMs: 2_000 },
+		});
+		expect(ext.statuses.filter(([key]) => key === "nexus-auto").at(-1)).toEqual(["nexus-auto", "deepseek-flash-UF✨"]);
 	});
 
 	test("a turn from another provider clears the Nexus line", async () => {

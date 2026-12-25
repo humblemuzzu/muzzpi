@@ -39,7 +39,7 @@ there is no "present but disabled" state: to disable one, delete it or move it o
 
 | Extension | What it does |
 |---|---|
-| `editor/` | Custom box-drawing bordered editor with labels (context %, cost, model, git branch), enlarged prompt bar, inline `[image #N]` clipboard-paste, and a cache line below the box (hit %, read/write totals, and a TTL countdown where the provider declares one) |
+| `editor/` | Custom box-drawing bordered editor with labels (context %, cost, model, git branch), enlarged prompt bar, inline `[image #N]` clipboard-paste, and a cache line below the box (hit %, read/write totals, and a TTL countdown where the provider declares one). `/hud` (Ctrl+Shift+I) adds the detail row with the token-weighted output speed (`t/s`) of every model |
 | `tools/` | Full replacement tool suite. See below. |
 | `system-prompt.ts` | Injects the full Amp system prompt with runtime template vars (parent sessions); a sub-agent instead gets a short generated prompt naming exactly its own `--tools` allowlist |
 | `anthropic-sub.ts` | Keeps Claude Max requests billed to the plan: scrubs the trigger phrases, sets the 1h/5m prompt-cache TTL, explains a refusal |
@@ -54,7 +54,7 @@ there is no "present but disabled" state: to disable one, delete it or move it o
 | `command-palette/` | `/help` or `Ctrl+Shift+P` — every command, shortcut and skill in one searchable list; enter runs ours and types pi's own into the prompt |
 | `agents-ui/` | The background agents on screen: a dock above the editor while any run (`↓` on an empty editor to manage, `s` steer, `c` continue, `x` stop, `X` twice stops all), a full-screen view of one agent's conversation where typing steers or continues it (`Enter`, or `/agents <id>`), and `/agents` / `Ctrl+Shift+A` for the whole list |
 | `local-model.ts` | `/local` — load a local model into Ollama and switch to it; `/local off` frees it and switches back |
-| `nexus/` | Fireworks Nexus: `Nexus Auto → <served model> · N t/s` and the Ultra-fast badge under the editor, `/nexus` (sign-in status, `nexus model list`, saving the Nexus key into pi's auth.json) and `/rate good\|bad [reason]`; `models.json` adds the account-only direct rows (`deepseek-v4p1-flash-1214` + its `-ultrafast` tier, `minimax-m4`) |
+| `nexus/` | Fireworks Nexus: `Nexus Auto → <served model>` and the Ultra-fast badge under the editor, `/nexus` (sign-in status, `nexus model list`, saving the Nexus key into pi's auth.json) and `/rate good\|bad [reason]`; `models.json` adds the account-only direct rows (`deepseek-v4p1-flash-1214` + its `-ultrafast` tier, `minimax-m4`) |
 | `deepseek-peak/` | `/deepseek` — a peak/off-peak pricing clock in the editor border (Chinese public holidays are off-peak); `/deepseek off` is remembered. Its rules also price every DeepSeek reply made in peak hours at 2× |
 | `guardrails/` | Comment gate on `edit` / `write` (the behaviour rules themselves ship in the system prompt, not here) |
 | `theme-studio/` | `/theme`, `Ctrl+Shift+K` — live-preview a pi theme and the Ghostty theme/font/size; Esc reverts, Enter keeps; `/theme <name>` switches the pi theme directly |

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatStatus, isSameModel, selectionLabel, servedModel, servedStatus, shortModelId, statusLabel } from "./served";
+import { isSameModel, selectionLabel, servedModel, servedStatus, shortModelId, statusLabel } from "./served";
 
 const auto = { provider: "fireworks", id: "auto" };
 const answer = (fields: Record<string, unknown> = {}) => ({
@@ -57,13 +57,12 @@ describe("Nexus served-model status", () => {
 		expect(selectionLabel("glm-latest")).toBe("glm-latest");
 	});
 
-	test("a pinned Fireworks model names itself, and the line carries tokens per second", () => {
+	test("a pinned Fireworks model names itself, and another provider's selection has no Nexus line", () => {
 		const pinned = { provider: "fireworks", id: "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast" };
 		expect(statusLabel(pinned, [])).toBe("deepseek-v4p1-flash-1214-ultrafast");
-		expect(formatStatus(pinned, [], 1500)).toBe("deepseek-v4p1-flash-1214-ultrafast · 1,500 t/s");
-		expect(formatStatus(auto, [answer({ responseModel: "deepseek-v4p1-flash" })], 1499.6)).toBe("Nexus Auto → deepseek-v4p1-flash · 1,500 t/s");
-		expect(formatStatus(auto, [])).toBe("Nexus Auto");
-		expect(formatStatus({ provider: "deepseek", id: "x" }, [], 1500)).toBeUndefined();
+		expect(statusLabel(auto, [answer({ responseModel: "deepseek-v4p1-flash" })])).toBe("Nexus Auto → deepseek-v4p1-flash");
+		expect(statusLabel(auto, [])).toBe("Nexus Auto");
+		expect(statusLabel({ provider: "deepseek", id: "x" }, [])).toBeUndefined();
 	});
 
 	test("the model's short name replaces the Fireworks resource path", () => {
@@ -73,7 +72,6 @@ describe("Nexus served-model status", () => {
 			name: "deepseek-flash-UF✨",
 		};
 		expect(statusLabel(pinned, [])).toBe("deepseek-flash-UF✨");
-		expect(formatStatus(pinned, [], 1500)).toBe("deepseek-flash-UF✨ · 1,500 t/s");
 		const alias = { provider: "fireworks", id: "accounts/fireworks/routers/glm-latest", name: "glm" };
 		expect(servedStatus(alias, [answer({ model: alias.id, responseModel: "glm-5p3" })])).toBe("glm → glm-5p3");
 	});

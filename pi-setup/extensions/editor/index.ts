@@ -24,6 +24,7 @@ import { completeWords, findWord, splitArgs, type Word } from "../tools/lib/comm
 import { contributeHelp } from "../tools/lib/help-channel";
 import { modelLabel } from "../tools/lib/model-labels";
 import { CACHE_PING_CHANNEL } from "../tools/lib/prompt-cache";
+import { aggregateTps, formatTps, throughputSample, type ThroughputMessage, type ThroughputSample } from "../tools/lib/throughput";
 import {
 	SPINNER_INTERVAL_MS,
 	activityLabel,
@@ -558,6 +559,8 @@ export default function (pi: ExtensionAPI) {
 	let detail = readDetailSetting();
 	let contextDetail = "";
 	let providerDetail = "";
+	let speedDetail = "";
+	const runSamples: ThroughputSample[] = [];
 	let cwd = "";
 	let requestStartedAt: number | undefined;
 	let lastResponseAt: number | undefined;
@@ -608,9 +611,24 @@ export default function (pi: ExtensionAPI) {
 
 	const placeText = (): string => (cwd ? `${shortenPath(cwd)}${gitBranch ? ` (${gitBranch})` : ""}` : "");
 
+	const resetSpeed = (): void => {
+		runSamples.length = 0;
+		speedDetail = "";
+	};
+
+	const recordSpeed = (message: ThroughputMessage): void => {
+		const sample = throughputSample(message);
+		if (!sample) return;
+		runSamples.push(sample);
+		const next = formatTps(aggregateTps(runSamples));
+		if (next === speedDetail) return;
+		speedDetail = next;
+		repaint();
+	};
+
 	const sessionText = (): string => {
 		if (!theme) return "";
-		const parts = [contextDetail, providerDetail, runDetail(activity, Date.now())].filter(Boolean);
+		const parts = [contextDetail, providerDetail, speedDetail, runDetail(activity, Date.now())].filter(Boolean);
 		return parts.join(theme.fg("dim", " · "));
 	};
 
@@ -839,6 +857,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		requestStartedAt = undefined;
 		lastResponseAt = undefined;
+		resetSpeed();
 		if (!ctx.hasUI) return;
 		sessionCtx = ctx;
 		theme = ctx.ui.theme;
@@ -865,6 +884,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_start", async () => {
 		// Escape now aborts — arm the 3-press gate.
 		agentRunning = true;
+		resetSpeed();
 		editor?.resetEscapeGate();
 		startActivity(activity, Date.now());
 		startSpinner();
@@ -892,7 +912,10 @@ export default function (pi: ExtensionAPI) {
 	pi.on("message_end", async (event, ctx) => {
 		// fires before pi persists the message, so this lands one turn behind;
 		// tool_execution_end and agent_end are the post-append syncs.
-		if ((event.message as { role?: string }).role === "assistant") syncCache(ctx);
+		if ((event.message as { role?: string }).role === "assistant") {
+			syncCache(ctx);
+			recordSpeed(event.message);
+		}
 	});
 
 	pi.on("message_start", async (event) => {
@@ -932,6 +955,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("model_select", async (_event, ctx) => {
+		resetSpeed();
 		updateSessionLabels(ctx, true);
 		syncCache(ctx);
 	});

@@ -21,7 +21,7 @@ import {
 	writeFireworksCredential,
 } from "./bridge";
 import { rateSession, type RateCache } from "./rate";
-import { PROVIDER_ID, formatStatus, servedStatus } from "./served";
+import { PROVIDER_ID, servedStatus, statusLabel } from "./served";
 import { describeExpiry, describeSignIn, parseNexusStatus } from "./status";
 import {
 	BADGE_REFRESH_MS,
@@ -186,8 +186,6 @@ async function resolveProviderKey(ctx: ExtensionContext, timeoutMs: number): Pro
 
 export default function nexusExtension(pi: ExtensionAPI) {
 	let shown: string | undefined;
-	let requestStartedAt: number | undefined;
-	let lastTps: number | undefined;
 	let badgeTimer: ReturnType<typeof setInterval> | undefined;
 	let badgeGeneration = 0;
 	const badgeCache: BoostCache = {};
@@ -206,7 +204,7 @@ export default function nexusExtension(pi: ExtensionAPI) {
 
 	const refresh = (ctx: ExtensionContext, model = ctx.model) => {
 		try {
-			show(ctx, formatStatus(model ?? undefined, branchMessages(ctx), model?.provider === PROVIDER_ID ? lastTps : undefined));
+			show(ctx, statusLabel(model ?? undefined, branchMessages(ctx)));
 		} catch {
 			/* no branch yet */
 		}
@@ -269,8 +267,6 @@ export default function nexusExtension(pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		shown = undefined;
-		requestStartedAt = undefined;
-		lastTps = undefined;
 		refresh(ctx);
 		startBadge(ctx);
 		void refreshManagedKey(ctx).catch(() => undefined);
@@ -281,8 +277,6 @@ export default function nexusExtension(pi: ExtensionAPI) {
 	});
 
 	pi.on("model_select", (event, ctx) => {
-		lastTps = undefined;
-		requestStartedAt = undefined;
 		const model = event.model ?? ctx.model;
 		refresh(ctx, model);
 		paintBadge(ctx, model);
@@ -293,16 +287,11 @@ export default function nexusExtension(pi: ExtensionAPI) {
 		paintBadge(ctx);
 	});
 
-	pi.on("before_provider_request", (_event, ctx) => {
-		requestStartedAt = ctx.model?.provider === PROVIDER_ID ? Date.now() : undefined;
-		return undefined;
-	});
-
 	pi.on("message_update", (event, ctx) => {
 		const message = event.message as MessageLike | undefined;
 		if (!message?.responseModel) return;
 		try {
-			show(ctx, formatStatus(ctx.model ?? undefined, [message]));
+			show(ctx, statusLabel(ctx.model ?? undefined, [message]));
 		} catch {
 			/* never let the footer break a turn */
 		}
@@ -316,18 +305,7 @@ export default function nexusExtension(pi: ExtensionAPI) {
 			const failed = ["error", "aborted"].includes(message.stopReason ?? "");
 			const pair = servedStatus(selected, [message]);
 			if (failed && !pair && !message.responseModel) return;
-			if (selected?.provider === PROVIDER_ID) {
-				const started = requestStartedAt;
-				requestStartedAt = undefined;
-				if (!failed && started !== undefined) {
-					const output = Number((message as { usage?: { output?: unknown } }).usage?.output ?? 0);
-					const elapsed = Date.now() - started;
-					if (output > 0 && elapsed >= 100) lastTps = output / (elapsed / 1000);
-				}
-			} else {
-				lastTps = undefined;
-			}
-			show(ctx, formatStatus(selected, [message], lastTps));
+			show(ctx, statusLabel(selected, [message]));
 		} catch {
 			/* never let the footer break a turn */
 		}

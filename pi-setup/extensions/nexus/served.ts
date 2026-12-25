@@ -75,15 +75,3 @@ export function statusLabel(selected: SelectedModel | undefined, messages: reado
 	if (pair) return `${pair.label} → ${pair.served}`;
 	return displaySelected(selected, shortModelId(selected.id));
 }
-
-/** The footer line, with the last turn's generated tokens per second when known. */
-export function formatStatus(
-	selected: SelectedModel | undefined,
-	messages: readonly MessageLike[],
-	tps?: number,
-): string | undefined {
-	const label = statusLabel(selected, messages);
-	if (!label) return undefined;
-	if (typeof tps !== "number" || !Number.isFinite(tps) || tps <= 0) return label;
-	return `${label} · ${Math.round(tps).toLocaleString("en-US")} t/s`;
-}
