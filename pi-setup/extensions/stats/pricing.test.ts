@@ -74,6 +74,17 @@ test("gemini-helium is priced at Google's list rate, both spellings and effort s
 	expect(xhigh.cost.cacheRead).toBeCloseTo(0.075, 12);
 });
 
+test("claude-sonnet-5-6 is priced at Anthropic's list rate", () => {
+	const read = (t: UsageCall["tokens"]) => priceCall(priceBook(), call({ provider: "anthropic", model: "claude-sonnet-5-6", tokens: t }));
+	const text = read(tokens(1e6, 0, 0, 0, 1e6, 0));
+	expect(text.unpriced).toBe(false);
+	expect(text.cost.input).toBeCloseTo(2, 12);
+	expect(text.cost.output).toBeCloseTo(10, 12);
+	expect(read(tokens(0, 1e6, 0, 0, 0, 0)).cost.cacheRead).toBeCloseTo(0.1, 12);
+	expect(read(tokens(0, 0, 1e6, 0, 0, 0)).cost.cacheWrite).toBeCloseTo(2.5, 12);
+	expect(read(tokens(0, 0, 1e6, 1e6, 0, 0)).cost.cacheWrite).toBeCloseTo(4, 12);
+});
+
 test("callTurn keys the turn by provider and model, folding Anthropic's dated ids, and keeps its outcome", () => {
 	const c = call({ model: "claude-opus-5-20261001", tokens: tokens(10, 20, 40, 30, 50, 5), error: true, durationMs: 900 });
 	expect(callTurn(c, priceCall(PRICES, c), [{ name: "bash", args: {} }])).toMatchObject({

@@ -8,7 +8,8 @@ import { type Cost, modelKey, type ToolCall, type Turn, UNKNOWN_MODEL } from "./
 /**
  * Prices come from Broski's shared stats core (`core/`, see sync-core.ts): each vendor's own pricing page, dated,
  * then the LiteLLM and models.dev catalogs bundled with it. A model none of them lists is unpriced, never guessed.
- * Google's gemini-helium card is added here until the shared core carries it; the rates match gemini-4-hydrogen.
+ * Google's gemini-helium card and Anthropic's claude-sonnet-5-6 card are added here until the shared core carries
+ * them; the helium rates match gemini-4-hydrogen.
  */
 
 const HELIUM: CuratedModel = {
@@ -17,19 +18,26 @@ const HELIUM: CuratedModel = {
 	periods: [{ rates: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite5m: 1.5, cacheWrite1h: 1.5 } }],
 };
 
-const CURATED_WITH_HELIUM: readonly VendorPrices[] = CURATED.map((vendor) =>
-	vendor.vendor === "google" ? { ...vendor, models: [...vendor.models, HELIUM] } : vendor,
-);
+const SONNET_5_6: CuratedModel = {
+	id: "claude-sonnet-5-6",
+	periods: [{ rates: { input: 2, output: 10, cacheRead: 0.1, cacheWrite5m: 2.5, cacheWrite1h: 4 } }],
+};
 
-/** Changes with the extra card too, so a ledger priced before helium existed is read again. */
-export const PRICES_VERSION = `${CATALOG_VERSION}+google-gemini-helium:1.5/7.5/0.075`;
+const CURATED_WITH_LOCAL: readonly VendorPrices[] = CURATED.map((vendor) => {
+	if (vendor.vendor === "google") return { ...vendor, models: [...vendor.models, HELIUM] };
+	if (vendor.vendor === "anthropic") return { ...vendor, models: [...vendor.models, SONNET_5_6] };
+	return vendor;
+});
+
+/** Changes with the extra cards too, so a ledger priced before they existed is read again. */
+export const PRICES_VERSION = `${CATALOG_VERSION}+google-gemini-helium:1.5/7.5/0.075+anthropic-claude-sonnet-5-6:2/10/0.1`;
 
 export { PriceBook };
 
 let book: PriceBook | undefined;
 
 export function priceBook(): PriceBook {
-	book ??= new PriceBook(CURATED_WITH_HELIUM, bundledCatalog());
+	book ??= new PriceBook(CURATED_WITH_LOCAL, bundledCatalog());
 	return book;
 }
 

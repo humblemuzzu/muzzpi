@@ -30,6 +30,7 @@
       "anthropic/claude-fable-5-2": { "reserveTokens": 30000 },
       "anthropic/claude-opus-5-5": { "reserveTokens": 30000 },
       "anthropic/claude-sonnet-5-5": { "reserveTokens": 30000 },
+      "anthropic/claude-sonnet-5-6": { "reserveTokens": 30000 },
       "anthropic/claude-haiku-5-5": { "reserveTokens": 30000 },
       "deepseek/deepseek-flash": { "reserveTokens": 30000 },
         "deepseek/deepseek-v4-pro": { "reserveTokens": 30000 },
@@ -50,6 +51,7 @@
   ],
   "enabledModels": [
     "antigravity/gemini-helium",
+    "anthropic/claude-sonnet-5-6",
     "deepseek/deepseek-flash",
     "fireworks/auto",
     "fireworks/accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast",

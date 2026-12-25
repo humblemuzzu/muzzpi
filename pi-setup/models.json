@@ -5,6 +5,7 @@
         "claude-fable-5-2": { "inputLimits": { "maxRequestBytes": 128000000 } },
         "claude-opus-5-5": { "inputLimits": { "maxRequestBytes": 128000000 } },
         "claude-sonnet-5-5": { "inputLimits": { "maxRequestBytes": 128000000 } },
+        "claude-sonnet-5-6": { "inputLimits": { "maxRequestBytes": 128000000 } },
         "claude-haiku-5-5": { "inputLimits": { "maxRequestBytes": 128000000 } }
       }
     },
