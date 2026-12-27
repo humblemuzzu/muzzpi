@@ -283,8 +283,6 @@ note. Nothing stops an overnight run on a false alarm.
 | `/md` | | this chat as markdown, with or without tool calls and thinking |
 | `/deepseek` | | DeepSeek peak and off-peak clock |
 | `/local` | | run a local model (Inkling 2 Mini) through Ollama |
-| `/nexus` | | Fireworks Nexus: sign-in status, coding models, and saving the Nexus key into pi |
-| `/rate` | | rate this session for Nexus Auto (good\|bad [reason]) |
 | `/psst` | | the secrets vault: names, add a secret, which ones the agent gets |
 | `/resume` | `Ctrl+B` | pin a session to the top |
 
@@ -406,7 +404,6 @@ missing:
 | `DEEPSEEK_API_KEY` | cheap sub-agents (chad, finder, librarian, read_web_page), `read_session`, session names, and `web_search`'s third fallback |
 | `EXA_API_KEY`, `CONTEXT_DEV_API_KEY`, `DEEPSEEK_API_KEY` | `web_search` providers, tried in that order (whichever are set) |
 | `CRAWLAPI_API_KEY` ([get one at crawlapi.dev](https://app.crawlapi.dev/keys)) | `read_web_page` and the crawlapi MCP server (site crawls) |
-| `nexus login`, then `/nexus connect` in pi | Fireworks Nexus Auto (`fireworks/auto`), its direct models, and the Ultra-fast badge |
 | `gh auth login` | the GitHub tools |
 | `ripgrep`, `trash` | `grep` and `find`, safe deletes |
 | Rust (`cargo`) | searchd, the index behind `grep` and `find` (macOS only); without it they run `rg`. `--with-deps` installs it |

@@ -54,7 +54,6 @@ there is no "present but disabled" state: to disable one, delete it or move it o
 | `command-palette/` | `/help` or `Ctrl+Shift+P` — every command, shortcut and skill in one searchable list; enter runs ours and types pi's own into the prompt |
 | `agents-ui/` | The background agents on screen: a dock above the editor while any run (`↓` on an empty editor to manage, `s` steer, `c` continue, `x` stop, `X` twice stops all), a full-screen view of one agent's conversation where typing steers or continues it (`Enter`, or `/agents <id>`), and `/agents` / `Ctrl+Shift+A` for the whole list |
 | `local-model.ts` | `/local` — load a local model into Ollama and switch to it; `/local off` frees it and switches back |
-| `nexus/` | Fireworks Nexus: `Nexus Auto → <served model>` and the Ultra-fast badge under the editor, `/nexus` (sign-in status, `nexus model list`, saving the Nexus key into pi's auth.json) and `/rate good\|bad [reason]`; `models.json` adds the account-only direct rows (`deepseek-v4p1-flash-1214` + its `-ultrafast` tier, `minimax-m4`) |
 | `deepseek-peak/` | `/deepseek` — a peak/off-peak pricing clock in the editor border (Chinese public holidays are off-peak); `/deepseek off` is remembered. Its rules also price every DeepSeek reply made in peak hours at 2× |
 | `guardrails/` | Comment gate on `edit` / `write` (the behaviour rules themselves ship in the system prompt, not here) |
 | `theme-studio/` | `/theme`, `Ctrl+Shift+K` — live-preview a pi theme and the Ghostty theme/font/size; Esc reverts, Enter keeps; `/theme <name>` switches the pi theme directly |
@@ -109,18 +108,17 @@ explains a refusal in plain words. Tool names stay as they are. Check it any tim
 
 ### Providers / Models
 
-`enabledModels` in `settings.json` is what `/model` lists: the four Claude models (Max OAuth via
-anthropic-sub, default `claude-opus-5-5`), `deepseek/deepseek-flash` and
-`deepseek/deepseek-v4-pro` (`$DEEPSEEK_API_KEY`),
-`deepseek-flash-UF✨` (Fireworks Ultra-fast DeepSeek V4.1 Flash 1214), and one openrouter model (`z-ai/glm-5.3-flash`).
-The `/model` picker's Tab cycles the `fireworks` scope for Nexus's direct models.
+`enabledModels` in `settings.json` is what `/model` lists: `antigravity/gemini-helium` (default),
+`anthropic/claude-sonnet-5-6` (Max OAuth via anthropic-sub), `deepseek/deepseek-flash`
+(`$DEEPSEEK_API_KEY`), and `ollama/inkling-2-mini:26b-a5b-nvfp4`.
+The `/model` picker's Tab cycles the `antigravity` and `opencode` scopes from `model-scopes.json`.
 
 | Provider | Access |
 |---|---|
 | `anthropic` | Claude Max OAuth (`/login anthropic`) via `extensions/anthropic-sub.ts` |
+| `antigravity` | Official `agy acp` via `extensions/agy-acp/` |
 | `deepseek` | `$DEEPSEEK_API_KEY` |
-| `fireworks` | Nexus CLI (`nexus login`, then `/nexus connect` in pi) — `fireworks/auto` is Nexus Auto; `extensions/nexus` adds the served-model line, Ultra-fast badge, `/nexus` and `/rate` |
-| `openrouter`, `xai`, `openai-codex`, `kimi-coding` | `/login`; xai/codex/kimi models are in the catalog but not in `enabledModels` |
+| `openrouter`, `xai`, `openai-codex`, `kimi-coding`, `opencode-go` | `/login`; catalog models stay hidden until enabled or scoped |
 | `ollama` (`inkling-2-mini:26b-a5b-nvfp4`) | the Ollama app on this Mac, managed via `/local` |
 
 ### Themes (`themes/`)
@@ -167,7 +165,7 @@ pi-setup/
 ├── verify-patches.sh           # Read-only audit of every patch/config
 ├── slim-sessions.ts            # Shrinks session files: drops images or slims kept sub-agent chats (--dry first)
 ├── cache-diag.py  cache-report.py  edit-scoreboard.py   # prompt-cache and edit diagnostics
-├── extensions/                 # 21 extensions; tools/ holds the 31 tools (tests: bun test)
+├── extensions/                 # 19 extensions; tools/ holds the 31 tools (tests: bun test)
 │   ├── editor/                 # Custom TUI editor + cache line
 │   ├── command-palette/        # /help, Ctrl+Shift+P
 │   ├── agents-ui/              # background-agent dock, list and full-screen view
@@ -177,7 +175,6 @@ pi-setup/
 │   ├── goal/                   # /goal and the goal tools
 │   ├── ideas/                  # /idea — parked ideas
 │   ├── guardrails/             # edit/write comment gate
-│   ├── nexus/                  # Nexus Auto served-model line, /nexus, /rate, Ultra-fast badge
 │   ├── tools/                  # custom tools + shared lib/
 │   ├── stats/                  # /stats — usage analytics dashboard
 │   ├── system-prompt.ts  session-name.ts  anthropic-sub.ts  prompt-cache.ts

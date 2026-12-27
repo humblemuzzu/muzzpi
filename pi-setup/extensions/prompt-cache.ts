@@ -90,7 +90,7 @@ export default function promptCache(pi: ExtensionAPI) {
 		pi.events.on(CACHE_PING_CHANNEL, (raw) => {
 			const ping = raw as Partial<CachePing> | undefined;
 			if (!ping || typeof ping.provider !== "string" || typeof ping.model !== "string") return;
-			if (ping.provider !== "antigravity" && ping.provider !== "deepseek" && ping.provider !== "fireworks") return;
+			if (ping.provider !== "antigravity" && ping.provider !== "deepseek") return;
 			const key = `${ping.provider}/${ping.model}`;
 			const cr = ping.usage?.cacheRead ?? 0;
 			if (lastUsage && lastUsage.key === key) {
@@ -150,7 +150,7 @@ export default function promptCache(pi: ExtensionAPI) {
 		const provider = message.provider ?? ctx.model?.provider;
 		const modelId = message.model ?? ctx.model?.id ?? "unknown";
 		if (provider === "anthropic") keepAlive.answered(message.usage);
-		if (!child && (provider === "antigravity" || provider === "deepseek" || provider === "fireworks")) {
+		if (!child && (provider === "antigravity" || provider === "deepseek")) {
 			const now = Date.now();
 			const key = `${provider}/${modelId}`;
 			const cr = message.usage.cacheRead ?? 0;

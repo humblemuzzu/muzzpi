@@ -44,7 +44,6 @@ pi CLI (v1.12.0) — @earendil-works/pi-coding-agent
   ├─ openrouter                       → /login (auth.json)
   ├─ antigravity (agy-acp)            → official `agy acp` (Ultra quota) [DEFAULT]
   ├─ deepseek                         → DEEPSEEK_API_KEY in ~/.zshrc
-  ├─ fireworks                        → Nexus CLI key (`nexus login` → /nexus connect): `auto` + direct models
   └─ ollama                           → the Ollama app via /local
 ```
 
@@ -59,23 +58,6 @@ needs no update; `models.json` only sets its off-peak cost. pi prices every repl
 tools' `message_end` hook (`lib/deepseek-cost.ts`, children load it too) re-prices a DeepSeek reply made
 in peak hours at 2× (`deepseek-peak/peak.ts` `priceMultiplierAt`); a direct `modelRegistry` call gets no
 `message_end`, so `read_session` calls `peakPriced` itself, and so must any new one.
-
-**Fireworks Nexus.** `fireworks/auto` (Nexus Auto; the `models.json` row mirrors `nexus pi`) routes each turn
-to a Fireworks open model or your own Claude/OpenAI; its `thinkingLevelMap` hides `off`/`minimal` (Fireworks
-has no `minimal`) and sends `low`..`max`. Account-only direct ids pi's catalog lacks are rows too:
-`deepseek-v4p1-flash-1214`, `deepseek-v4p1-flash-1214-ultrafast` (the high-tps tier, 2.5× price), `minimax-m4`.
-`/nexus connect` copies `nexus key export --stored-only` into
-`auth.json` (`fireworks`, `managedBy: muzzpi-nexus`); `session_start` refreshes that entry when the CLI holds a
-newer key. Pro/Team allow only `auto` (a direct open-model ID is a 403); `model-scopes.json`'s `fireworks`
-tab lists the direct aliases. The Ultra-fast boost (the `nexus/` badge, shown only while
-`fireworks` is the current provider; a `DAILY_DROP` window that starts on the account's first
-`auto` request) speeds `auto` only, so `fireworks/auto` stays in `enabledModels`. Keys saved by `nexus auto` are sent as `x-anthropic-api-key`/`x-openai-api-key`
-from `~/.nexus/config.json`; an `auto.providers` scope (`nexus auto --providers fireworks`) sends
-`x-nexus-providers` instead and withholds them; a dashboard Provider Key needs no header. Never write rows for
-Fireworks ids pi's catalog already has (replaces pi's tuned row). The status line shows only the served model;
-every model's output speed (`usage.output` ÷ `durationMs`) is in the editor's `/hud` detail row. Fireworks rows display their short `name`
-(`modelOverrides` for catalog rows, `name` on custom rows — e.g. `deepseek-flash-UF✨`) in the `/model`
-picker, the editor label and the footer; the full `accounts/fireworks/...` id stays the API model id.
 
 **Claude-plan billing.** An OAuth request whose system prompt holds the phrases
 in `tools/lib/anthropic-sub.ts` bills as extra usage (here a 400). **Tool names count too**:
@@ -136,7 +118,7 @@ bash pi-setup/verify-patches.sh     # read-only audit; each FAIL prints its fix
 | `resource-loader.js` | pi core `dist/core/` | suppresses extension tool-conflict boot errors |
 | `session-selector.js` + `keybindings.js` | pi core | session pinning, `Ctrl+B` in `/resume`; pins in `~/.pi/agent/pinned-sessions.json` (user data) |
 | `session-manager.js` + `session-selector-search.js` | pi core | fast `/resume`: unparsed tool-result counts, per-dir size+mtime cache (`cache/session-info/`), incremental query narrowing; stock order/matches |
-| `model-selector.js` | pi core `dist/modes/interactive/components/` | `/model` named scopes from `model-scopes.json` (`antigravity`, `opencode`, `silk`) cycling after `scoped` on `Tab` (lets `enabledModels` stay short; legacy `opencode-scope.json` still works). Silk Compute (`$SILK_API_KEY`) caches automatically — send no `prompt_cache_key`/retention/store |
+| `model-selector.js` | pi core `dist/modes/interactive/components/` | `/model` named scopes from `model-scopes.json` (`antigravity`, `opencode`) cycling after `scoped` on `Tab` (lets `enabledModels` stay short; legacy `opencode-scope.json` still works) |
 | `mcp-index.js` | pi core `dist/extensions/mcp/index.js` | lazy MCP connect + per-server `idleTimeout` (s) transport close |
 | **pi-tui width patch** | **every** pi-tui copy | conservative grapheme widths; prevents TUI smear on Indic/exotic unicode |
 | **our bundle** | `dist/muzzpi-bundle/`, `pi` → launcher | bundled patched files (~45% faster boot); launcher sets `MallocLargeCache=0` for pi alone (`cli.js` drops it so children never inherit) |
@@ -226,11 +208,10 @@ holds other installers' TypeScript, leave it: `herdr-agent-state.ts` (herdr),
 | `anthropic-sub.ts` | Claude-plan billing: scrubs trigger phrases, 1h/5m TTL, `PI_ANTHROPIC_PAYLOAD_LOG`. Parent + children |
 | `prompt-cache.ts` | Keep-alive (parent + children) and cache compaction (parent only); `PI_CACHE_COMPACTION_MAX_AGE_SEC` |
 | `session-name.ts` | Auto-names on OpenCode Go DeepSeek Flash 1214 thinking off (falls back to main model without key) |
-| `stats/` | `/stats` (Ctrl+Shift+S). `stats/core/` is vendored from Broski: edit there and run `bun sync-core.ts <broski>` (`core.test.ts` catches drift). Per-harness ledgers in `cache/stats` preserve pruned history — never delete casually; bump `ledger.ts` `VERSION` on parser changes. OpenCode/agy read via `sqlite3` read-only. Never expose to model; widget reads pi's ledger only |
+| `stats/` | `/stats` (Ctrl+Shift+S). `stats/core/` is vendored from Broski: edit there and run `bun sync-core.ts <broski>` (`core.test.ts` catches drift). Per-harness ledgers in `cache/stats` preserve pruned history — never delete casually; bump `ledger.ts` `VERSION` on parser changes. OpenCode/agy read via `sqlite3` read-only. Never expose to model; widget reads every fresh harness ledger |
 | `editor/` | Box editor + meta row + `/hud` (Ctrl+Shift+I); its detail row carries the token-weighted t/s for every model (`tools/lib/throughput.ts`: `usage.output` ÷ `durationMs`). Labels take `priority` and `when: "idle"\|"detail"`; values stay plain text, colour only for alerts |
 | `deepseek-peak/` | Editor border clock shown only while DeepSeek is active; `CHINA_HOLIDAYS` (in `stats/core/`) needs each November's notice |
 | `local-model.ts` | `/local` (`ollama`) and `/llama` (`llama.cpp`): replaces prompt with bare crib; never widen those two gates |
-| `nexus/` | Fireworks Nexus: `Nexus Auto → <served>` status from `message.responseModel`; Ultra-fast badge (2-min poll, `NEXUS_ULTRAFAST_STATUS=0` off); `/nexus` (status/models/connect); `/rate` (Signals API). Parent only; `fireworks-nexus` (what `nexus pi` installs) is retired in `install.sh` |
 | `agy-acp/` | Safe-mode `antigravity/*` provider over unmodified `agy acp --disable-telemetry` (no `--agent`/`excludeDefaultComponents`, no token access), Option B loopback MCP bridge (18 eager + lazy + 120s `pi_poll_tool`), 740k/710k warm-cache compaction under AGY's 75% cap, per-turn `session/fork`, background keep-alive & pre-warm, `/agy` + model-aware quota HUD; see `extensions/agy-acp/README.md` |
 | `ideas/` | `<agent dir>/ideas/*.jsonl` is append-only user data (`.md` views regenerated); `cli.js` is herdr's ⌘I popup. Parent only |
 | `focus/` | `/focus` (Ctrl+Shift+H): reads pi-tui's private chat height (`verify-patches.sh` checks it), forwards unowned keys to editor; goal prompts must build from `tools/lib/injected-prompts.ts`. Parent only |

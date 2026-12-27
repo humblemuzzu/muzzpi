@@ -168,7 +168,7 @@ describe("where a request stops repeating the last one", () => {
 		expect(check(request([image(big)]), request([image(`B${big.slice(1)}`)]))).toEqual({ part: "message", index: 0, role: "user" });
 	});
 
-	test("detects prefix breaks on automatic-caching providers without cache_control breakpoints (DeepSeek/Fireworks)", () => {
+	test("detects prefix breaks on automatic-caching providers without cache_control breakpoints (DeepSeek)", () => {
 		const ds1 = { model: "deepseek-flash", tools: [{ name: "read" }], messages: [{ role: "system", content: "sys" }, { role: "user", content: "hi" }] };
 		const ds2 = { model: "deepseek-flash", tools: [{ name: "read" }], messages: [{ role: "system", content: "sys" }, { role: "user", content: "hi" }, { role: "assistant", content: "yo" }] };
 		const dsMutated = { model: "deepseek-flash", tools: [{ name: "read" }], messages: [{ role: "system", content: "CHANGED" }, { role: "user", content: "hi" }, { role: "assistant", content: "yo" }] };
@@ -341,6 +341,5 @@ describe("idleTtlThresholdSec", () => {
 		expect(idleTtlThresholdSec("antigravity", "gemini-4-carbon-high")).toBe(600);
 		expect(idleTtlThresholdSec("antigravity", "claude-sonnet-5-5")).toBe(300);
 		expect(idleTtlThresholdSec("deepseek", "deepseek-flash")).toBe(60);
-		expect(idleTtlThresholdSec("fireworks", "auto")).toBe(60);
 	});
 });

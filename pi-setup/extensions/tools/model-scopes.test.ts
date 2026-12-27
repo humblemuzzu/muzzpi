@@ -68,9 +68,9 @@ test("Tab cycles all → every scope → all, without counting models twice", ()
 });
 
 test("a scope whose models are unavailable is not offered, and a stale selection falls back to all", () => {
-	const available = ALL.filter((entry) => !entry.startsWith("silkcompute/"));
+	const available = ALL.filter((entry) => !entry.startsWith("opencode-go/"));
 	const c = picker(ALL);
-	c.setScope("silk");
+	c.setScope("opencode");
 	c.modelRuntime = { getAvailableSnapshot: () => available.map((entry) => {
 		const at = entry.indexOf("/");
 		const provider = entry.slice(0, at);
@@ -78,7 +78,7 @@ test("a scope whose models are unavailable is not offered, and a stale selection
 		return { provider, id, name: id };
 	}), getModel: () => undefined };
 	c.loadModelsFromSnapshot();
-	expect(c.scopeNames).not.toContain("silk");
+	expect(c.scopeNames).not.toContain("opencode");
 	expect(c.scope).toBe("all");
 	expect(c.activeModels.length).toBe(available.length);
 });

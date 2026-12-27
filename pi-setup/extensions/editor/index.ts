@@ -22,7 +22,6 @@ import { hasToolCost } from "../tools/lib/tool-cost";
 import { clipboardImageModule } from "../tools/lib/pi-package-dir";
 import { completeWords, findWord, splitArgs, type Word } from "../tools/lib/command-args";
 import { contributeHelp } from "../tools/lib/help-channel";
-import { modelLabel } from "../tools/lib/model-labels";
 import { CACHE_PING_CHANNEL } from "../tools/lib/prompt-cache";
 import { aggregateTps, formatTps, throughputSample, type ThroughputMessage, type ThroughputSample } from "../tools/lib/throughput";
 import {
@@ -676,7 +675,7 @@ export default function (pi: ExtensionAPI) {
 		if (cost > 0) labels.set("cost", `$${cost.toFixed(2)}`, "top", "left", { priority: 60 });
 		else labels.remove("cost");
 
-		if (model) labels.set("model", modelLabel(model) ?? model.id, "top", "right", { priority: 90 });
+		if (model) labels.set("model", model.id, "top", "right", { priority: 90 });
 		else labels.remove("model");
 		providerDetail = model?.provider ?? "";
 

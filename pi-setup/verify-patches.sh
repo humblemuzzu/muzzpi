@@ -63,7 +63,7 @@ else
          "cp pi-setup/pi-core-patches/session-selector.js $PI_DIST/modes/interactive/components/session-selector.js && cp pi-setup/pi-core-patches/keybindings.js $PI_DIST/core/keybindings.js"
 fi
 
-# ── pi core: the model picker's named scopes (opencode, silk, ...) ──
+# ── pi core: the model picker's named scopes (antigravity, opencode, ...) ──
 if grep -q 'LOCAL PATCH (muzzpi): named model scopes' "$PI_DIST/modes/interactive/components/model-selector.js" 2>/dev/null; then
     SCOPES_REPORT=$(python3 - "$PI_AGENT/model-scopes.json" "$PI_AGENT/models.json" "$PI_PKG" <<'PY'
 import json, os, sys
@@ -392,27 +392,6 @@ if [ -f "$PI_AGENT/extensions/agents-ui/index.js" ] && [ ! -e "$PI_AGENT/extensi
 else
     fail "agents-ui: missing from the live extensions dir or settings.json, or subagent-inspector is still deployed" \
          "bash pi-setup/install.sh, then trash $PI_AGENT/extensions/subagent-inspector if it remains"
-fi
-
-# ── nexus: Nexus Auto model row + enabledModels entry + bundled extension ──
-if [ -f "$PI_AGENT/extensions/nexus/index.js" ] && \
-   python3 - "$PI_AGENT/models.json" "$PI_AGENT/settings.json" <<'PY'
-import json, sys
-models_path, settings_path = sys.argv[1:3]
-try:
-    providers = json.load(open(models_path)).get("providers") or {}
-    settings = json.load(open(settings_path))
-except (OSError, ValueError):
-    raise SystemExit(1)
-ids = {m.get("id") for m in (providers.get("fireworks") or {}).get("models") or []}
-enabled = settings.get("enabledModels") or []
-raise SystemExit(0 if "auto" in ids and "fireworks/auto" in enabled and "fireworks/accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast" in enabled else 1)
-PY
-then
-    pass "nexus: fireworks models in models.json, fireworks/auto and deepseek-flash-UF in enabledModels, extension bundled"
-else
-    fail "nexus: fireworks/auto model, enabledModels entries or the nexus extension is missing" \
-         "bash pi-setup/install.sh"
 fi
 
 # focus mode covers exactly pi's fullscreen chat rows, read from pi-tui's private getPrimaryScrollView()

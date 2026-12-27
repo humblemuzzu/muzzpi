@@ -130,11 +130,11 @@ describe("verify-patches.sh", () => {
 		const home = healthyHome();
 		const scopesFile = join(home, ".pi", "agent", "model-scopes.json");
 		const scopes = JSON.parse(readFileSync(scopesFile, "utf8"));
-		scopes.silk.push("silkcompute/not-a-model");
+		scopes.local = ["ollama/not-a-model"];
 		writeFileSync(scopesFile, JSON.stringify(scopes));
 		const line = verdict(audit(home), "model picker scopes");
 		expect(line).toStartWith("FAIL");
-		expect(line).toContain("silkcompute/not-a-model");
+		expect(line).toContain("ollama/not-a-model");
 	}, 60_000);
 
 	test("a removed package that comes back fails, wherever it lands", () => {

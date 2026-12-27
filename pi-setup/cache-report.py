@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """How pi's sessions used the prompt cache across providers (antigravity, deepseek,
-fireworks, anthropic): hit rates, TTL drops, unexpected prefix breaks, keep-alive
+anthropic): hit rates, TTL drops, unexpected prefix breaks, keep-alive
 reads and compactions.
 
     python3 pi-setup/cache-report.py                 # last 7 days, all providers
@@ -92,7 +92,7 @@ def read_session(path, since, provider_filter):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--since", help="ISO date, default 7 days ago")
-    parser.add_argument("--provider", default="all", help="Filter provider (all, antigravity, deepseek, anthropic, fireworks)")
+    parser.add_argument("--provider", default="all", help="Filter provider (all, antigravity, deepseek, anthropic)")
     parser.add_argument("--sessions", nargs="+", default=[os.path.expanduser("~/.pi/agent/sessions"), os.path.expanduser("~/.pi/agent/sessions-sub")])
     parser.add_argument("--prefix-log", default=os.path.expanduser("~/.pi/agent/cache/prefix-breaks.jsonl"))
     args = parser.parse_args()
