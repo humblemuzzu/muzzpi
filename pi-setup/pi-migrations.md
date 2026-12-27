@@ -12,6 +12,35 @@ file would have silently reverted an upstream feature or fix.
 
 ---
 
+## 1.12.0 (2026-12-26) — from 1.11.0, 0 core patches drifted, `tool-row-result` new sha, Claude-plan canary 4/4 green
+
+**Patch drift (registry tarballs, stock 1.11.0 vs 1.12.0):** all seven core patch files byte-identical; `base-version`
+bumped to `1.12.0`. Outside our patches, stock `dist/` only moved `preferred-providers.js` into
+`@earendil-works/pi-ai/providers/preferred`, updated the Radius MCP prompt + reload status order in
+`interactive-mode.js` and `cli/auth-login.js`, updated Google AI Ultra sign-in wording, bumped `semver` 7.8.5 → 7.8.6,
+and moved `startedAt` before post-`spawn()` setup in `core/tools/bash.js`.
+
+**Text patches (`text-patches.mjs`):** ten of eleven fit unchanged. Only `tool-row-result` (`interactive-mode.js`)
+drifted in stock sha256; all 14 edit anchors remained unique, stock sha256 updated to
+`98b4ecfe760702d879d1ad496683002857031fcdb25e5dcbf26d5212828b0b51`.
+
+**Bundle, sub-packages & catalog:** `UPSTREAM.tag` bumped to `v1.12.0`; `recipeSha256` and `esbuild` 0.28.2
+byte-identical. `bundle-fidelity.mjs 1.12.0`: 87/93 files byte-identical, the 6 diffs from npm dependency drift.
+`pi-agent-core`, `pi-codemode`, `pi-mcp`, `pi-schema`, and `pi-tui` dist trees byte-identical (stock 1.11.0 vs 1.12.0).
+Catalog check: 0 dead references across `models.json`, `model-scopes.json`, `settings.json`, and `agent-models.json`
+(live configs match repo). Only one configured model changed metadata: `fireworks/accounts/fireworks/routers/deepseek-flash-latest`
+`contextWindow` 1000000 → 1048576.
+
+**Verified:** staged in `/tmp/pi-1.12.0-prefix` first (verify 28/28, `bundle-fidelity` 87/93, smoke `UPDATE_OK`,
+codemode + `tools.read` + `api()`), then `update-pi.sh 1.12.0` (verify 28/28, smoke `UPDATE_OK`, Anthropic OAuth
+canary 4/4 `plan`). Restored 1.11.0 bundle chunks alongside 1.12.0's with `cp -Rn` (122 chunk files total). Live
+checks: `codemode` + `tools.read` + lazy MCP `api("mcp__crawlapi")` (1,637 chars), live `finder` sub-agent (3 s,
+`1.12.0`). Suites: extension/patch run 559 pass / 0 fail (49 files); `tools` run 1,391 pass / 35 skip / 0 fail
+across the first 54 files (timed out at 240 s inside `lib/agent-runs.test.ts`), remaining 34 `lib/` files (including
+`lib/agent-runs.test.ts`) 1,164 pass / 0 fail. Backup: `~/pi-update-backup-1.11.0-20261226-222321`.
+
+---
+
 ## 1.11.0 (2026-12-22) — from 1.10.0, two core patches, four speed shas, and three Fireworks rows moved to overrides
 
 **Patch drift (registry tarballs, stock 1.10.0 vs 1.11.0):** five core patch files byte-identical. `resource-loader.js`

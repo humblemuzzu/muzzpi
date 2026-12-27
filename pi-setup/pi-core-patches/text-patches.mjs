@@ -729,7 +729,7 @@ export const PATCHES = [
 		test: "cd pi-setup/extensions/tools && bun test text-patches.test.ts",
 		package: "@earendil-works/pi-coding-agent",
 		file: "dist/modes/interactive/interactive-mode.js",
-		stock: "8122e534ea881666df0c9f4451fb9c5bf65c7455f5c4ec6b0fe3c937fcbd100a",
+		stock: "98b4ecfe760702d879d1ad496683002857031fcdb25e5dcbf26d5212828b0b51",
 		edits: [
 			[
 				'import { ToolExecutionComponent } from "./components/tool-execution.js";',
