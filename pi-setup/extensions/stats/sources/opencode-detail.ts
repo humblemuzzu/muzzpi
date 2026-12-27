@@ -97,6 +97,6 @@ export async function readOpencodeDetail(query: SqlQuery, ids: readonly string[]
 	return {
 		tools: preferNewer(tools1.map(toTool), tools2.map(toTool), (t) => t.message),
 		prompts: preferNewer(prompts1.map(toPrompt), prompts2.map(toPrompt).filter((p) => p.text.trim()), (p) => p.message),
-		compactions: preferNewer(comps1.map(comp), comps2.map(comp), ([session]) => session),
+		compactions: preferNewer(comps1.map(comp), comps2.map(comp), ([session, ms]) => `${session}\t${ms}`),
 	};
 }

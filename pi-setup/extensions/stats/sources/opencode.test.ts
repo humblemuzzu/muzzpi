@@ -132,3 +132,17 @@ describe("incremental reads", () => {
 		expect(next.records.filter((r) => r.key === "opencode:ses_root").length).toBe(1);
 	});
 });
+
+test("mid-migration v1 and v2 compactions at distinct timestamps in one session are both kept", async () => {
+	const d = mkdtempSync(path.join(os.tmpdir(), "opencode-comp-"));
+	setup(
+		d,
+		`INSERT INTO part VALUES ('prt_c1', 'msg_a1', 'ses_root', ${T0 + 2000}, ${T0 + 2000}, ${json({ type: "compaction" })});
+		 INSERT INTO part VALUES ('prt_c2', 'msg_a1', 'ses_root', ${T0 + 3000}, ${T0 + 3000}, ${json({ type: "compaction" })});
+		 INSERT INTO session_message VALUES ('msg_c2', 'ses_root', 'compaction', 3, ${T0 + 3000}, ${T0 + 3000}, '{}');
+		 INSERT INTO session_message VALUES ('msg_c3', 'ses_root', 'compaction', 4, ${T0 + 4000}, ${T0 + 4000}, '{}');`,
+	);
+	const out = await ingestOpencode(undefined, PRICES, () => {}, undefined, d);
+	const root = usage(out.records, "opencode:ses_root");
+	expect(root.compactions.map((c) => c[0])).toEqual([T0 + 2000, T0 + 3000, T0 + 4000]);
+});

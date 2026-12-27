@@ -58,7 +58,7 @@ function byModel(ctx: Ctx, w: number): string[] {
 		"",
 		...note(
 			ink,
-			"Net saved: cache reads at the model's input rate, minus what writes cost above it. A bust is a turn on a warm context (20K+) that rewrote at least half of it: idle when the gap outlived the cache TTL, prefix when something early in the prompt changed. Turns after a compaction or a model switch never count.",
+			"Main sessions only. Net saved: estimated from each model's average input rate minus the cache-write surcharge; — means the model only has a stored total with no price-book breakdown. A bust is a turn on a warm context (20K+) that rewrote at least half of it: idle when the gap outlived the cache TTL, prefix when something early in the prompt changed. Turns after a compaction or a model switch never count.",
 			w,
 		),
 	];
@@ -102,14 +102,14 @@ export const cacheTab: Tab = {
 		const save = cacheSavings(s.models);
 		return page([
 			metrics(ink, [
-				{ label: "Hit rate", value: pct(cacheHit(u)), sub: "cache reads ÷ prompt tokens", delta: vs(ctx, (x) => cacheHit(x.usage), "up", true), color: hitColor(cacheHit(u)) },
-				{ label: "Net saved", value: money(save.saved - save.premium), sub: `+${money(save.premium)} on writes`, delta: vs(ctx, netSaved, "up") },
-				{ label: "Read from cache", value: compact(u[U.cacheRead]), sub: money(u[U.costCacheRead]), delta: vs(ctx, (x) => x.usage[U.cacheRead], "either") },
-				{ label: "Written to cache", value: compact(u[U.cacheWrite]), sub: money(u[U.costCacheWrite]), delta: vs(ctx, (x) => x.usage[U.cacheWrite], "either") },
+				{ label: "Hit rate", value: pct(cacheHit(u)), sub: "main sessions · reads ÷ prompt", delta: vs(ctx, (x) => cacheHit(x.usage), "up", true), color: hitColor(cacheHit(u)) },
+				{ label: "Net saved", value: money(save.saved - save.premium), sub: `main · +${money(save.premium)} write surcharge`, delta: vs(ctx, netSaved, "up") },
+				{ label: "Read from cache", value: compact(u[U.cacheRead]), sub: `main · ${money(u[U.costCacheRead])}`, delta: vs(ctx, (x) => x.usage[U.cacheRead], "either") },
+				{ label: "Written to cache", value: compact(u[U.cacheWrite]), sub: `main · ${money(u[U.costCacheWrite])}`, delta: vs(ctx, (x) => x.usage[U.cacheWrite], "either") },
 				{ label: "Busts", value: int(u[U.busts]), sub: `${int(u[U.idleBusts])} idle · ${int(u[U.busts] - u[U.idleBusts])} prefix`, delta: vs(ctx, (x) => x.usage[U.busts], "down") },
 				{ label: "Bust rewrites", value: money(u[U.bustCost]), sub: `${pct(share(u[U.bustCost], u[U.cost]), 0)} of main spend`, delta: vs(ctx, (x) => x.usage[U.bustCost], "down") },
 			], width),
-			section(ink, width, { title: "Tokens vs spend", meta: "where tokens go, and where the money goes", body: (w) => mix(ctx, w) }),
+			section(ink, width, { title: "Tokens vs spend", meta: "main-session token parts (agents excluded)", body: (w) => mix(ctx, w) }),
 			section(ink, width, {
 				title: "Hit rate by day",
 				meta: `${fg(GOOD, "■")} 93%+  ${fg(C.mint, "■")} 85%+  ${fg(WARN, "■")} 70%+  ${fg(BAD, "■")} below`,

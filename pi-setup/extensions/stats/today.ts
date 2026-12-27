@@ -29,10 +29,11 @@ export async function writeSettings(dir: string, settings: StatsSettings): Promi
 	await fs.rename(tmp, file);
 }
 
-/** "today $42.10 · 94% cache · 3 commits · 2h 10m · MTD 34% of $500". */
-export function todayText(s: Summary, month?: Burn): string {
+/** "today $42.10 · 94% cache · 3 commits · 2h 10m · MTD 34% of $500", prefixed with `scope` when partial. */
+export function todayText(s: Summary, month?: Burn, scope?: string): string {
 	const commits = s.commits.length;
 	const parts = [
+		...(scope ? [scope] : []),
 		`today ${money(s.cost)}`,
 		`${pct(cacheHit(s.usage), 0)} cache`,
 		`${int(commits)} ${commits === 1 ? "commit" : "commits"}`,

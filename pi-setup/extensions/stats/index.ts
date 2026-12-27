@@ -15,9 +15,10 @@ import type { ExtensionAPI, ExtensionContext, Theme } from "@mariozechner/pi-cod
 import { getAgentDir } from "@mariozechner/pi-coding-agent";
 import { decodeKittyPrintable, Key, matchesKey, type TUI } from "@mariozechner/pi-tui";
 import { burn, type Dataset, monthWindow, prepare, RANGES, type RangeId, summarize, summarizeWindow } from "./aggregate";
+import { canonicalProvider, modelCandidates, vendorOfModel } from "./core/normalize";
 import { bold, card, center, clampLines, dot, HARNESS_COLOR, hbar, type Ink, int, money, pad, plain } from "./draw";
 import { commitsSince, loadGit } from "./git";
-import { type IngestProgress, ingestAll, ingestPiWarm, type SourceStatus } from "./ingest";
+import { type IngestProgress, ingestAll, ingestWarm, type SourceStatus } from "./ingest";
 import { priceBook } from "./pricing";
 import { dayKey, HARNESS_LABEL, HARNESSES } from "./record";
 import { markdownReport } from "./report";
@@ -29,7 +30,7 @@ import { contributeHelp } from "../tools/lib/help-channel";
 
 const SHORTCUT = "ctrl+shift+s";
 const WIDGET_KEY = "stats-today";
-const WIDGET_DEBOUNCE_MS = 1500;
+const WIDGET_DEBOUNCE_MS = 3000;
 
 const cacheDir = () => path.join(getAgentDir(), "cache", "stats");
 const sessionsDir = () => path.join(getAgentDir(), "sessions");
@@ -88,10 +89,28 @@ async function load(ctx: ExtensionContext, onProgress?: (p: IngestProgress) => v
 /** Context window per `provider/model` the dataset has seen, from pi's model registry; unknown models are left out. */
 function contextWindows(ctx: ExtensionContext, models: string[]): Map<string, number> {
 	const out = new Map<string, number>();
+	const findWindow = (provider: string, id: string): number | undefined => {
+		const size = ctx.modelRegistry.find(provider, id)?.contextWindow;
+		return typeof size === "number" && size > 0 ? size : undefined;
+	};
 	for (const key of models) {
 		const slash = key.indexOf("/");
-		const size = ctx.modelRegistry.find(key.slice(0, slash), key.slice(slash + 1))?.contextWindow;
-		if (typeof size === "number" && size > 0) out.set(key, size);
+		if (slash === -1) continue;
+		const provider = key.slice(0, slash);
+		const id = key.slice(slash + 1);
+		let size = findWindow(provider, id);
+		if (size === undefined) {
+			const canon = canonicalProvider(provider);
+			if (canon !== provider) size = findWindow(canon, id);
+			if (size === undefined) {
+				for (const cand of modelCandidates(id)) {
+					const vendor = vendorOfModel(cand);
+					size = findWindow(canon, cand) ?? (vendor && vendor !== canon ? findWindow(vendor, cand) : undefined);
+					if (size !== undefined) break;
+				}
+			}
+		}
+		if (size !== undefined) out.set(key, size);
 	}
 	return out;
 }
@@ -198,17 +217,18 @@ async function exportReport(ctx: ExtensionContext, range: RangeId): Promise<void
 	written(ctx, "stats report", file, problems);
 }
 
-/** The widget's line, or undefined while pi has no ledger: the widget never triggers a full read. */
-async function todayLine(ctx: ExtensionContext, budget: number | undefined): Promise<string | undefined> {
-	const records = await ingestPiWarm(sessionsDir(), cacheDir(), priceBook());
-	if (!records) return undefined;
+/** The widget's line, or undefined while no harness has a fresh ledger: the widget never triggers a full read. */
+async function todayLine(_ctx: ExtensionContext, budget: number | undefined): Promise<string | undefined> {
+	const warm = await ingestWarm({ piSessions: sessionsDir(), cacheDir: cacheDir(), prices: priceBook() });
+	if (!warm) return undefined;
 	const now = Date.now();
 	const today = dayKey(now);
 	const midnight = new Date(now).setHours(0, 0, 0, 0);
-	const cwds = [...new Set(records.filter((r) => r.spans.some(([, end]) => end >= midnight)).map((r) => r.cwd))];
-	const ds = prepare(records, { commits: await commitsSince(cwds, midnight), roots: new Map() }, now);
+	const cwds = [...new Set(warm.records.filter((r) => r.spans.some(([, end]) => end >= midnight)).map((r) => r.cwd))];
+	const ds = prepare(warm.records, { commits: await commitsSince(cwds, midnight), roots: new Map() }, now);
 	const s = summarizeWindow(ds, { start: today, end: today });
-	return todayText(s, budget ? burn(summarizeWindow(ds, monthWindow(today)).cost, today, budget) : undefined);
+	const scope = warm.missing.length ? `${warm.included.map((h) => HARNESS_LABEL[h]).join(" + ")} only` : undefined;
+	return todayText(s, budget ? burn(summarizeWindow(ds, monthWindow(today)).cost, today, budget) : undefined, scope);
 }
 
 interface TodayWidget {

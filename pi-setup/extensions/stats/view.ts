@@ -1,5 +1,5 @@
 import { decodeKittyPrintable, Key, matchesKey, truncateToWidth, type TuiMouseEvent, type TuiMouseEventResult, visibleWidth } from "@mariozechner/pi-tui";
-import { addDays, burn, type Burn, type Dataset, type Filter, monthWindow, previousWindow, RANGES, type RangeId, rangeWindow, type Streaks, streaks, type Summary, summarize, summarizeWindow } from "./aggregate";
+import { addDays, burn, type Burn, type Dataset, type Filter, isActiveDay, monthWindow, previousWindow, RANGES, type RangeId, rangeWindow, type Streaks, streaks, type Summary, summarize, summarizeWindow } from "./aggregate";
 import { bg, bold, clampLines, fg, HARNESS_COLOR, type Ink, int, pad, plain, RAMPS, type RGB, spread, WARN } from "./draw";
 import { HARNESS_LABEL, HARNESSES, type Harness } from "./record";
 import { TABS } from "./tabs";
@@ -101,7 +101,7 @@ export class StatsView {
 	private streak(): Streaks {
 		if (this.filterKey() === "\t\t") return this.ds.lifetime;
 		const all = this.summary("all");
-		return streaks(new Set(all.days.filter((d) => all.daily.get(d)!.tokens > 0)), this.ds.today);
+		return streaks(new Set(all.days.filter((d) => isActiveDay(all.daily.get(d)))), this.ds.today);
 	}
 
 	private monthToDate(): Burn {

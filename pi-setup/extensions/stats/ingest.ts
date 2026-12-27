@@ -33,6 +33,26 @@ export interface IngestOptions {
 	signal?: AbortSignal;
 }
 
+export interface WarmHomes {
+	claude?: string;
+	codex?: string;
+	opencode?: string;
+	agy?: string[];
+}
+
+export interface WarmOptions {
+	piSessions: string;
+	cacheDir: string;
+	prices: PriceBook;
+	homes?: WarmHomes;
+}
+
+export interface WarmLoaded {
+	records: SessionRecord[];
+	included: Harness[];
+	missing: Harness[];
+}
+
 const LEGACY_CACHE = "index-v4.json";
 
 function blank(): SourceStatus {
@@ -61,13 +81,15 @@ type Reader = (ledger: Ledger | undefined, report: (p: Progress) => void) => Pro
 const files = (spec: FileSpec, opts: IngestOptions): Reader => (ledger, report) => ingestFiles(spec, ledger, opts.prices, report, opts.signal);
 
 /** Where each harness keeps its sessions; a harness with none of these present is shown as not installed. */
-function sourcePaths(piSessions: string): Record<Harness, string[]> {
+function sourcePaths(piSessions: string, homes?: WarmHomes): Record<Harness, string[]> {
+	const claude = homes?.claude ?? claudeHome();
+	const codex = homes?.codex ?? codexHome();
 	return {
 		pi: [piSessions],
-		claude: [path.join(claudeHome(), "projects"), path.join(claudeHome(), "stats-cache.json")],
-		codex: [path.join(codexHome(), "sessions"), path.join(codexHome(), "archived_sessions")],
-		opencode: [opencodeHome()],
-		agy: agyHomes(),
+		claude: [path.join(claude, "projects"), path.join(claude, "stats-cache.json")],
+		codex: [path.join(codex, "sessions"), path.join(codex, "archived_sessions")],
+		opencode: [homes?.opencode ?? opencodeHome()],
+		agy: homes?.agy ?? agyHomes(),
 	};
 }
 
@@ -127,6 +149,57 @@ export async function ingestAll(opts: IngestOptions): Promise<Loaded> {
 	return { records: dropImports([...pi, ...claude, ...derived, ...codex, ...opencode, ...agy]), status };
 }
 
+/**
+ * Incremental read across every harness that already has a fresh ledger; never creates or cold-reads a ledger.
+ * Returns undefined when no harness has a fresh ledger yet.
+ */
+export async function ingestWarm(opts: WarmOptions): Promise<WarmLoaded | undefined> {
+	const where = sourcePaths(opts.piSessions, opts.homes);
+	const included: Harness[] = [];
+	const missing: Harness[] = [];
+	const claudeDir = opts.homes?.claude ?? claudeHome();
+	const codexDir = opts.homes?.codex ?? codexHome();
+	const opencodeDir = opts.homes?.opencode ?? opencodeHome();
+	const agyDirs = opts.homes?.agy ?? agyHomes();
+
+	const run = async (h: Harness, read: Reader): Promise<SessionRecord[]> => {
+		const installed = where[h].some((p) => existsSync(p));
+		const ledger = await readLedger(opts.cacheDir, h);
+		if (!installed && !ledger?.records.length) return [];
+		if (!ledger || ledger.stale) {
+			missing.push(h);
+			return [];
+		}
+		included.push(h);
+		try {
+			const out = await read(ledger, () => {});
+			if (out.changed) await writeLedger(opts.cacheDir, h, out.records, out.extra);
+			return out.records;
+		} catch {
+			return ledger.records;
+		}
+	};
+
+	const [pi, claude, codex, opencode, agy] = await Promise.all([
+		run("pi", (ledger, report) => ingestFiles(piSpec(opts.piSessions), ledger, opts.prices, report)),
+		run("claude", (ledger, report) => ingestFiles(claudeSpec(claudeDir), ledger, opts.prices, report)),
+		run("codex", (ledger, report) => ingestFiles(codexSpec(codexDir), ledger, opts.prices, report)),
+		run("opencode", (ledger, report) => ingestOpencode(ledger as Ledger<OpencodeExtra> | undefined, opts.prices, report, undefined, opencodeDir)),
+		run("agy", (ledger, report) => ingestAgy(ledger as Ledger<AgyExtra> | undefined, opts.prices, report, undefined, agyDirs)),
+	]);
+
+	if (!included.length) return undefined;
+	linkPiChildren(pi);
+	const hasClaude = included.includes("claude");
+	const archive = hasClaude ? await claudeArchive(opts.prices, firstDay(claude), claudeDir) : undefined;
+	const derived = hasClaude ? [...claudeResiduals(claude, opts.prices), ...(archive ? [archive] : [])] : [];
+	return {
+		records: dropImports([...pi, ...claude, ...derived, ...codex, ...opencode, ...agy]),
+		included: HARNESSES.filter((h) => included.includes(h)),
+		missing: HARNESSES.filter((h) => missing.includes(h)),
+	};
+}
+
 /** pi's sessions only, and only on top of an existing ledger: the widget must never trigger a first full read. */
 export async function ingestPiWarm(piSessions: string, cacheDir: string, prices: PriceBook): Promise<SessionRecord[] | undefined> {
 	const ledger = await readLedger(cacheDir, "pi");
@@ -134,5 +207,5 @@ export async function ingestPiWarm(piSessions: string, cacheDir: string, prices:
 	const out = await ingestFiles(piSpec(piSessions), ledger, prices, () => {});
 	if (out.changed) await writeLedger(cacheDir, "pi", out.records);
 	linkPiChildren(out.records);
-	return out.records;
+	return dropImports(out.records);
 }

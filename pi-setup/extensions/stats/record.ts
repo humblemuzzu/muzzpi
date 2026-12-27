@@ -513,7 +513,7 @@ function swearRoot(word: string): string {
 	const w = word.toLowerCase();
 	if (/^(motherf|f+u+c+k|fk|fuk)/.test(w)) return "fuck";
 	if (/^(bull)?shi/.test(w)) return "shit";
-	if (/ass/.test(w)) return "ass";
+	if (/^(ass|dumbass|jackass)/.test(w)) return "ass";
 	if (/damn|dammit/.test(w)) return "damn";
 	if (/^(wtf|wth|stfu)$/.test(w)) return "wtf";
 	return ["crap", "bitch", "bastard", "piss", "dick"].find((root) => w.startsWith(root)) ?? w;

@@ -38,6 +38,11 @@ test("no prompt tokens today is a dash, not 0%", () => {
 	expect(todayText(today([]))).toBe("today $0 · — cache · 0 commits · 0m");
 });
 
+test("a partial warm read prefixes the line with the harnesses included", () => {
+	const s = today([assistant(T, 2.32, 100, 900)], 0);
+	expect(todayText(s, burn(400, TODAY, 500), "pi only")).toBe("pi only · today $2.32 · 90% cache · 0 commits · 0m · MTD 80% of $500");
+});
+
 test("the widget line is one clamped row whatever the text holds", () => {
 	expect(widgetLine("a\nb\tc\x07d", 80)).toBe("a b cd");
 	const long = "today $42.10 · 94% cache · 日本語 ⚡ · 3 commits · 2h 10m · MTD 34% of $500";

@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { visibleWidth } from "@mariozechner/pi-tui";
 import { type Dataset, prepare, RANGES, summarize } from "./aggregate";
 import { plainInk } from "./draw";
-import { A, dayKey, U } from "./record";
+import { persona } from "./persona";
+import { A, countSwears, dayKey, U } from "./record";
 import { claudeSpec } from "./sources/claude";
 import { codexSpec } from "./sources/codex";
 import { piSpec } from "./sources/pi";
@@ -162,4 +163,30 @@ test("deltas compare against the previous window, and lifetime has none", () => 
 	const life = view.render(170).join("\n");
 	expect(life).toContain("Lifetime");
 	expect(life.split("\n").slice(3, 14).join("\n")).not.toMatch(/[▲▼]|\bnew\b/);
+});
+
+test("swearRoot keeps bastard and bitch compounds out of ass", () => {
+	const counts = countSwears("bastard bitchass dumbass asshole");
+	expect(Object.fromEntries(counts)).toEqual({ bastard: 1, bitch: 1, ass: 2 });
+});
+
+test("persona labels active time honestly and honours filter.provider for peaks and swarm", () => {
+	const all = summarize(full, "all");
+	const pAll = persona(full, all, {}, full.lifetime);
+	expect(pAll.records.some((r) => r.label === "Most active time")).toBe(true);
+	expect(pAll.records.some((r) => r.label === "Most agent time")).toBe(false);
+
+	const openaiAll = summarize(full, "all", { provider: "openai" });
+	const pOpenai = persona(full, openaiAll, { provider: "openai" }, full.lifetime);
+	expect(pOpenai.longestPrompt).toBeUndefined();
+	expect(pOpenai.chronotype).toBeUndefined();
+	expect(pOpenai.priciestReply?.model.startsWith("openai/")).toBe(true);
+});
+
+test("You tab cache verdict does not divide by zero when a dataset has zero cache-write spend", () => {
+	const codexOnly = prepare([codex], { commits: [], roots: new Map() }, NOW);
+	const view = new StatsView(codexOnly, plainInk, OPTS, () => {});
+	const text = view.tabLines(1, 140).join("\n");
+	expect(text).toContain("Caching saved");
+	expect(text).not.toMatch(/000000×|Infinity|NaN/);
 });

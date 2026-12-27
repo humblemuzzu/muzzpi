@@ -1,11 +1,12 @@
-import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { zstdCompressSync } from "node:zlib";
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { dropImports, ingestPiWarm } from "./ingest";
+import { dropImports, ingestPiWarm, ingestWarm } from "./ingest";
 import { type Ledger, readLedger, writeLedger } from "./ledger";
 import { A, A_LEN, U, U_LEN } from "./record";
+import { codexSpec } from "./sources/codex";
 import { ingestFiles } from "./sources/files";
 import { linkPiChildren, piSpec } from "./sources/pi";
 import { bare, iso, PRICES, T0 } from "./test-helpers";
@@ -93,4 +94,98 @@ test("a pi import is another harness's session: dropped whether or not that harn
 	const original = bare("opencode", "ses");
 	expect(dropImports([imported, original]).map((r) => r.key)).toEqual(["opencode:ses"]);
 	expect(dropImports([imported])).toEqual([]);
+});
+
+test("ingestWarm reads every fresh harness, skips stale/missing ones without cold reads, and reports missing harnesses", async () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "stats-warm-"));
+	try {
+		const cache = path.join(dir, "cache");
+		const piSessions = path.join(dir, "pi");
+		const codexDir = path.join(dir, "codex");
+		const claudeDir = path.join(dir, "claude");
+		const opencodeDir = path.join(dir, "opencode");
+		const agyDir = path.join(dir, "agy");
+		mkdirSync(path.join(piSessions, "p"), { recursive: true });
+		mkdirSync(path.join(codexDir, "sessions"), { recursive: true });
+
+		writeFileSync(path.join(piSessions, "p", "a.jsonl"), header("A") + turn(T0, 3));
+		const thread = "01a070ea-b65d-7261-8f57-c2dfa2551ff1";
+		const codexLines = [
+			JSON.stringify({ timestamp: iso(T0), type: "session_meta", payload: { id: thread, cwd: "/w", model_provider: "openai" } }),
+			JSON.stringify({ timestamp: iso(T0), type: "turn_context", payload: { model: "gpt-6", effort: "high" } }),
+			JSON.stringify({ timestamp: iso(T0 + 1), type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 100_000, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: 100_000 }, last_token_usage: { input_tokens: 100_000, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: 100_000 } } } }),
+		].join("\n") + "\n";
+		writeFileSync(path.join(codexDir, "sessions", `rollout-2026-10-10T09-00-00-${thread}.jsonl`), codexLines);
+
+		const homes = { claude: claudeDir, codex: codexDir, opencode: opencodeDir, agy: [agyDir] };
+		expect(await ingestWarm({ piSessions, cacheDir: cache, prices: PRICES, homes })).toBeUndefined();
+
+		const piFirst = await ingestFiles(piSpec(piSessions), undefined, PRICES, () => {});
+		await writeLedger(cache, "pi", piFirst.records);
+
+		const partial = await ingestWarm({ piSessions, cacheDir: cache, prices: PRICES, homes });
+		expect(partial?.included).toEqual(["pi"]);
+		expect(partial?.missing).toEqual(["codex"]);
+		expect(total({ records: partial!.records, stale: false })).toBe(3);
+
+		const codexFirst = await ingestFiles(codexSpec(codexDir), undefined, PRICES, () => {});
+		await writeLedger(cache, "codex", codexFirst.records);
+
+		const full = await ingestWarm({ piSessions, cacheDir: cache, prices: PRICES, homes });
+		expect(full?.included).toEqual(["pi", "codex"]);
+		expect(full?.missing).toEqual([]);
+		expect(total({ records: full!.records, stale: false })).toBeCloseTo(3.2, 12);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("codex .jsonl.zst round-trips, migrates from .jsonl without replay-wiping, and dedupes against uncompressed", async () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "stats-zst-"));
+	try {
+		const sessions = path.join(dir, "sessions");
+		mkdirSync(sessions, { recursive: true });
+		const thread = "01a070ea-b65d-7261-8f57-c2dfa2551ff9";
+		const plain = path.join(sessions, `rollout-2026-10-10T09-00-00-${thread}.jsonl`);
+		const compressed = `${plain}.zst`;
+		const lines = [
+			JSON.stringify({ timestamp: iso(T0), type: "session_meta", payload: { id: thread, cwd: "/w", model_provider: "openai" } }),
+			JSON.stringify({ timestamp: iso(T0), type: "turn_context", payload: { model: "gpt-6", effort: "high" } }),
+			JSON.stringify({ timestamp: iso(T0 + 1), type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 100_000, cached_input_tokens: 0, output_tokens: 100_000, reasoning_output_tokens: 0, total_tokens: 200_000 }, last_token_usage: { input_tokens: 100_000, cached_input_tokens: 0, output_tokens: 100_000, reasoning_output_tokens: 0, total_tokens: 200_000 } } } }),
+		].join("\n");
+		const spec = codexSpec(dir);
+
+		// First ingest from uncompressed .jsonl (100k in @ $2/M + 100k out @ $10/M = $1.20)
+		writeFileSync(plain, `${lines}\n`);
+		const fromPlain = await ingestFiles(spec, undefined, PRICES, () => {});
+		expect(fromPlain.records.length).toBe(1);
+		expect(fromPlain.records[0].source).toBe(plain);
+		expect(total({ records: fromPlain.records, stale: false })).toBeCloseTo(1.2, 12);
+
+		// When both exist, uncompressed wins (no double count)
+		writeFileSync(compressed, zstdCompressSync(Buffer.from(lines)));
+		const both = await ingestFiles(spec, { records: fromPlain.records, stale: false }, PRICES, () => {});
+		expect(both.records.length).toBe(1);
+		expect(total({ records: both.records, stale: false })).toBeCloseTo(1.2, 12);
+
+		// Codex deletes .jsonl leaving only .jsonl.zst: must re-read cleanly without replay-wiping via its own old dedup
+		rmSync(plain);
+		const migrated = await ingestFiles(spec, { records: fromPlain.records, stale: false }, PRICES, () => {});
+		expect(migrated.records.length).toBe(1);
+		expect(migrated.records[0].source).toBe(plain);
+		expect(total({ records: migrated.records, stale: false })).toBeCloseTo(1.2, 12);
+
+		// Second read of unchanged .zst skips decompression
+		const cached = await ingestFiles(spec, { records: migrated.records, stale: false }, PRICES, () => {});
+		expect(cached.changed).toBe(false);
+		expect(total({ records: cached.records, stale: false })).toBeCloseTo(1.2, 12);
+
+		// A corrupted .zst keeps the prior ledger record instead of dropping it
+		writeFileSync(compressed, Buffer.from("not-a-valid-zstd-stream"));
+		const corrupted = await ingestFiles(spec, { records: migrated.records, stale: false }, PRICES, () => {});
+		expect(corrupted.records.length).toBe(1);
+		expect(total({ records: corrupted.records, stale: false })).toBeCloseTo(1.2, 12);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

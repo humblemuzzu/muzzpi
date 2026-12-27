@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { createZstdDecompress } from "node:zlib";
 import { type Speed, tokens } from "../core/call";
 import { callTurn, priceCall } from "../pricing";
 import { addCalls, addCompaction, addPrompt, addToolResult, addTurn, cleanText, emptyRecord, modelKey, msOf, num, type SessionRecord, type ToolCall, textOf } from "../record";
@@ -215,8 +216,10 @@ export function codexSpec(home = codexHome()): FileSpec {
 		roots: [path.join(home, "sessions"), path.join(home, "archived_sessions")],
 		accept: (f) => {
 			const name = path.basename(f);
-			return name.startsWith("rollout-") && name.endsWith(".jsonl");
+			return name.startsWith("rollout-") && (name.endsWith(".jsonl") || name.endsWith(".jsonl.zst"));
 		},
+		source: (f) => (f.endsWith(".jsonl.zst") ? f.slice(0, -4) : f),
+		decompress: (f) => (f.endsWith(".jsonl.zst") ? createZstdDecompress() : undefined),
 		create: (f) => {
 			const rec = emptyRecord("codex", f);
 			rec.state.replay = true;

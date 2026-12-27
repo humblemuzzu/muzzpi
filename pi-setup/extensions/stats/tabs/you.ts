@@ -398,7 +398,13 @@ function verdicts(ctx: Ctx, p: Persona, s: Summary): string[] {
 	if (s.prompts > 0 && s.cost > 0) out.push(`Each prompt you typed cost ${b(money(s.cost / s.prompts))} on average, at API prices.`);
 	if (s.activeMs > 3_600_000 && s.cost > 0) out.push(`An hour with an agent open runs ${b(money(s.cost / (s.activeMs / 3_600_000)))}.`);
 	const save = cacheSavings(s.models);
-	if (save.saved > 0) out.push(`Caching saved ${b(money(save.saved - save.premium))}, ${b(`${(save.saved / Math.max(1e-9, save.premium)).toFixed(0)}×`)} what the cache writes cost.`);
+	const net = save.saved - save.premium;
+	const writeCost = s.usage[U.costCacheWrite];
+	if (net > 0) {
+		const ratio = writeCost > 0 ? save.saved / writeCost : 0;
+		const multiple = ratio >= 1 && ratio < 10_000 ? `, ${b(`${ratio.toFixed(0)}×`)} what cache writes cost` : "";
+		out.push(`Caching saved ${b(money(net))}${multiple}.`);
+	}
 	const file = [...s.edits].sort((a, x) => x[1] - a[1])[0];
 	if (file && file[1] >= 5) out.push(`${b(projectPath(ctx, file[0]))} is your most rewritten file: ${b(int(file[1]))} edits.`);
 	const cmd = [...s.bash].sort((a, x) => x[1] - a[1]);

@@ -1,43 +1,50 @@
+import { createHash } from "node:crypto";
 import type { UsageCall } from "./core/call";
 import { PriceBook } from "./core/prices/book";
 import { CURATED } from "./core/prices/data";
 import { bundledCatalog, PRICES_VERSION as CATALOG_VERSION } from "./core/prices/snapshot";
-import type { CuratedModel, VendorPrices } from "./core/prices/types";
+import type { Rates, ResolvedPrice } from "./core/prices/types";
+import {
+	applyCatalogOverrides,
+	applyCuratedOverrides,
+	CATALOG_OVERRIDES,
+	distrustStored,
+	ENGINE_REVISION,
+	MODEL_ALIASES,
+} from "./price-overrides";
 import { type Cost, modelKey, type ToolCall, type Turn, UNKNOWN_MODEL } from "./record";
 
 /**
- * Prices come from Broski's shared stats core (`core/`, see sync-core.ts): each vendor's own pricing page, dated,
- * then the LiteLLM and models.dev catalogs bundled with it. A model none of them lists is unpriced, never guessed.
- * Google's gemini-helium card and Anthropic's claude-sonnet-5-6 card are added here until the shared core carries
- * them; the helium rates match gemini-4-hydrogen.
+ * Local pricing engine over Broski's shared stats core (`core/`, sha-pinned by core.test.ts):
+ * applies dated vendor/catalog overlays from `price-overrides.ts`, distrusts known-wrong stored
+ * costs, and keeps aggregate `ledger` calls off per-request prompt-size tiers.
  */
 
-const HELIUM: CuratedModel = {
-	id: "gemini-4-helium",
-	aliases: ["gemini-helium"],
-	periods: [{ rates: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite5m: 1.5, cacheWrite1h: 1.5 } }],
-};
+const CURATED_WITH_LOCAL = applyCuratedOverrides(CURATED);
+const CATALOG_WITH_LOCAL = applyCatalogOverrides(bundledCatalog());
 
-const SONNET_5_6: CuratedModel = {
-	id: "claude-sonnet-5-6",
-	periods: [{ rates: { input: 2, output: 10, cacheRead: 0.1, cacheWrite5m: 2.5, cacheWrite1h: 4 } }],
-};
+const serialize = (value: unknown) => JSON.stringify(value, (_k, v) => (typeof v === "function" ? String(v) : v));
 
-const CURATED_WITH_LOCAL: readonly VendorPrices[] = CURATED.map((vendor) => {
-	if (vendor.vendor === "google") return { ...vendor, models: [...vendor.models, HELIUM] };
-	if (vendor.vendor === "anthropic") return { ...vendor, models: [...vendor.models, SONNET_5_6] };
-	return vendor;
-});
-
-/** Changes with the extra cards too, so a ledger priced before they existed is read again. */
-export const PRICES_VERSION = `${CATALOG_VERSION}+google-gemini-helium:1.5/7.5/0.075+anthropic-claude-sonnet-5-6:2/10/0.1`;
+/** Derived from the base catalog, local overlays and engine revision so any change re-prices stale ledgers. */
+export const PRICES_VERSION: string = createHash("sha256")
+	.update(
+		serialize({
+			catalog: CATALOG_VERSION,
+			curated: CURATED_WITH_LOCAL,
+			catalogOverrides: CATALOG_OVERRIDES,
+			aliases: MODEL_ALIASES,
+			engineRevision: ENGINE_REVISION,
+		}),
+	)
+	.digest("hex")
+	.slice(0, 16);
 
 export { PriceBook };
 
 let book: PriceBook | undefined;
 
 export function priceBook(): PriceBook {
-	book ??= new PriceBook(CURATED_WITH_LOCAL, bundledCatalog());
+	book ??= new PriceBook(CURATED_WITH_LOCAL, CATALOG_WITH_LOCAL);
 	return book;
 }
 
@@ -49,9 +56,56 @@ export interface Priced {
 	unpriced: boolean;
 }
 
+function speedRates(price: ResolvedPrice, speed: UsageCall["speed"]): Rates | undefined {
+	if (speed === "fast") return price.speeds.fast;
+	if (speed === "ultrafast") return price.speeds.ultrafast ?? price.speeds.fast;
+	if (speed === "flex") return price.speeds.flex;
+	return undefined;
+}
+
+function partsAtBase(price: ResolvedPrice, call: UsageCall): Cost {
+	const r = speedRates(price, call.speed) ?? price.rates;
+	const mult = (call.geo === "us" ? price.usOnlyMultiplier : 1) * price.timeMultiplier;
+	const t = call.tokens;
+	const longWrite = Math.min(t.cacheWrite1h, t.cacheWrite);
+	const input = (t.input * r.input * mult) / 1e6;
+	const output = (t.output * r.output * mult) / 1e6;
+	const cacheRead = (t.cacheRead * r.cacheRead * mult) / 1e6;
+	const cacheWrite = (((t.cacheWrite - longWrite) * r.cacheWrite5m + longWrite * r.cacheWrite1h) * mult) / 1e6;
+	const fees = call.webSearches * price.webSearchUsd;
+	return { input, output, cacheRead, cacheWrite, total: input + output + cacheRead + cacheWrite + fees };
+}
+
 /** Web-search fees are in `total` only: the parts are token buckets. */
 export function priceCall(prices: PriceBook, call: UsageCall): Priced {
-	const p = prices.price(call);
+	const aliased = MODEL_ALIASES[call.model.trim().toLowerCase()];
+	const trust = call.trustStored && !distrustStored(call);
+	const effective = aliased !== undefined || trust !== call.trustStored ? { ...call, model: aliased ?? call.model, trustStored: trust } : call;
+
+	if (effective.kind === "ledger") {
+		const resolved = prices.resolve(effective.provider, effective.model, effective.ms);
+		if (resolved && resolved.level !== "free" && resolved.tiers.length > 0) {
+			const base = partsAtBase(resolved, effective);
+			const stored = effective.storedUsd !== undefined && effective.storedUsd > 0 ? effective.storedUsd : undefined;
+			if (stored !== undefined && effective.trustStored) {
+				const scale = base.total > 0 ? stored / base.total : 0;
+				return {
+					cost: {
+						input: base.input * scale,
+						output: base.output * scale,
+						cacheRead: base.cacheRead * scale,
+						cacheWrite: base.cacheWrite * scale,
+						total: stored,
+					},
+					estimated: false,
+					unpriced: false,
+				};
+			}
+			return { cost: base, estimated: resolved.level === "official" || resolved.level === "catalog", unpriced: false };
+		}
+	}
+
+	const p = prices.price(effective);
 	const { input, output, cacheRead, cacheWrite, total } = p.cost;
 	return {
 		cost: { input, output, cacheRead, cacheWrite, total },

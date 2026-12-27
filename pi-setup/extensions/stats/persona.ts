@@ -1,7 +1,7 @@
 import os from "node:os";
-import { AGENTS_SERIES, addDays, cacheHit, type Dataset, type DayStat, type Filter, isAiCommit, parseDay, type Streaks, type Summary, weekday } from "./aggregate";
+import { AGENTS_SERIES, addDays, cacheHit, type Dataset, type DayStat, type Filter, isActiveDay, isAiCommit, parseDay, type Streaks, type Summary, weekday } from "./aggregate";
 import { pct } from "./draw";
-import { A, dayKey, type Harness, HARNESS_LABEL, HARNESSES, type SessionRecord, T, U } from "./record";
+import { A, dayKey, type Harness, HARNESS_LABEL, HARNESSES, providerOf, type SessionRecord, T, U } from "./record";
 
 /**
  * The lifetime read as behaviour: which tool and model ruled each week, the
@@ -151,10 +151,6 @@ function tempRoot(root: string): boolean {
 	return root.startsWith("/private/") || root.startsWith("/tmp") || root.startsWith("/var/folders") || root.startsWith(os.tmpdir());
 }
 
-function used(d: DayStat | undefined): boolean {
-	return !!d && (d.turns > 0 || d.tokens > 0);
-}
-
 /** The heaviest key of a week: turns where there were any, tokens for days known only by totals. */
 function dominant(rows: Array<Map<string, number[]>>, skip?: string): string | undefined {
 	const score = new Map<string, [number, number]>();
@@ -212,7 +208,7 @@ function argmax<T>(items: Iterable<T>, value: (t: T) => number): T | undefined {
 
 export function persona(ds: Dataset, all: Summary, filter: Filter, streak: Streaks): Persona {
 	const today = ds.today;
-	const days = all.days.filter((d) => used(all.daily.get(d)));
+	const days = all.days.filter((d) => isActiveDay(all.daily.get(d)));
 	const records: SessionRecord[] = ds.records.filter((r) => (filter.harness === undefined || r.harness === filter.harness) && (filter.project === undefined || ds.projectOf.get(r) === filter.project));
 	const nameOf = (root: string) => ds.projectName.get(root) ?? root;
 	const sessionName = (r: SessionRecord) => r.name ?? r.title ?? "untitled";
@@ -269,14 +265,21 @@ export function persona(ds: Dataset, all: Summary, filter: Filter, streak: Strea
 	let swarm: Best | undefined;
 	let reply: Persona["priciestReply"];
 	let prompt: Persona["longestPrompt"];
+	const byProvider = filter.provider !== undefined;
 	for (const r of records) {
 		for (const [key, n] of Object.entries(r.fanout)) {
-			const size = Number(key.slice(key.lastIndexOf("\t") + 1));
+			const tab = key.indexOf("\t", 11);
+			if (byProvider && key.slice(11, tab) !== filter.provider) continue;
+			const size = Number(key.slice(tab + 1));
 			if (n > 0 && size > (swarm?.value ?? 1)) swarm = { label: "Biggest swarm", value: size, unit: "int", day: key.slice(0, 10), detail: "agents from one reply" };
 		}
 		const p = r.peak;
-		if (p?.reply && p.reply[1] > (reply?.cost ?? 0)) reply = { ms: p.reply[0], cost: p.reply[1], model: p.reply[2], session: sessionName(r) };
-		if (p?.prompt && p.prompt[1] > (prompt?.chars ?? 0)) prompt = { ms: p.prompt[0], chars: p.prompt[1], head: p.prompt[2], session: sessionName(r) };
+		if (p?.reply && (!byProvider || providerOf(p.reply[2]) === filter.provider) && p.reply[1] > (reply?.cost ?? 0)) {
+			reply = { ms: p.reply[0], cost: p.reply[1], model: p.reply[2], session: sessionName(r) };
+		}
+		if (!byProvider && p?.prompt && p.prompt[1] > (prompt?.chars ?? 0)) {
+			prompt = { ms: p.prompt[0], chars: p.prompt[1], head: p.prompt[2], session: sessionName(r) };
+		}
 	}
 
 	const longest = argmax(all.sessions, (x) => x.activeMs);
@@ -290,7 +293,7 @@ export function persona(ds: Dataset, all: Summary, filter: Filter, streak: Strea
 		bestDay("Most turns", "int", (d) => d.turns),
 		bestDay("Most prompts", "int", (d) => d.prompts),
 		bestDay("Most sessions", "int", (d) => d.sessions),
-		filter.provider === undefined ? bestDay("Most agent time", "duration", (d) => d.activeMs, () => "agents running") : undefined,
+		!byProvider ? bestDay("Most active time", "duration", (d) => d.activeMs, () => "any session open") : undefined,
 		commitsKnown ? bestDay("Most commits", "int", (d) => d.commits, (d) => `${d.aiCommits.toLocaleString("en-US")} with AI`) : undefined,
 		longest && longest.activeMs > 0 ? { label: "Longest-running", value: longest.activeMs, unit: "duration", day: dayKey(longest.lastMs || longest.firstMs), detail: longest.name } : undefined,
 		streak.longestStreak > 1 ? { label: "Longest streak", value: streak.longestStreak, unit: "int", day: streak.longestStreakEnd, detail: "days in a row" } : undefined,
@@ -334,17 +337,19 @@ export function persona(ds: Dataset, all: Summary, filter: Filter, streak: Strea
 	firsts.sort((a, b) => a.day.localeCompare(b.day));
 
 	const work = new Map<string, [number, number]>();
-	for (const r of records) {
-		for (const [wd, [a, b]] of Object.entries(r.awake ?? {})) {
-			const w = work.get(wd);
-			if (w) {
-				w[0] = Math.min(w[0], a);
-				w[1] = Math.max(w[1], b);
-			} else work.set(wd, [a, b]);
+	if (!byProvider) {
+		for (const r of records) {
+			for (const [wd, [a, b]] of Object.entries(r.awake ?? {})) {
+				const w = work.get(wd);
+				if (w) {
+					w[0] = Math.min(w[0], a);
+					w[1] = Math.max(w[1], b);
+				} else work.set(wd, [a, b]);
+			}
 		}
 	}
 	let chronotype: Persona["chronotype"];
-	if (work.size && filter.provider === undefined) {
+	if (work.size) {
 		const offset = (wd: string, ms: number) => (ms - parseDay(wd).getTime()) / 60_000;
 		const list = [...work].sort((a, b) => a[0].localeCompare(b[0]));
 		const entries = list.map(([wd, [a, b]], i) => {
@@ -373,7 +378,7 @@ export function persona(ds: Dataset, all: Summary, filter: Filter, streak: Strea
 	const onThisDay = [30, 90, 180, 365].map((ago) => {
 		const day = addDays(today, -ago);
 		const d = all.daily.get(day);
-		if (!used(d)) return { ago, day };
+		if (!isActiveDay(d)) return { ago, day };
 		const project = topOf(d!.byProject);
 		return { ago, day, d: { spend: d!.cost + d!.agentCost, sessions: d!.sessions, turns: d!.turns, project: project && nameOf(project), model: topOf(d!.byModel, AGENTS_SERIES)?.split("/").pop() } };
 	});

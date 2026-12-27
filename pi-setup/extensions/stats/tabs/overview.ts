@@ -1,4 +1,4 @@
-import { cacheHit } from "../aggregate";
+import { cacheHit, isActiveDay } from "../aggregate";
 import { BAD, compact, type ColSpec, delta, duration, fg, GOOD, HARNESS_COLOR, hbar, int, money, pct, type RGB, table, WARN } from "../draw";
 import { A, HARNESS_LABEL, HARNESSES, U } from "../record";
 import { grid, metrics, page, section, shareList } from "../ui";
@@ -57,7 +57,7 @@ function monthRows(ctx: Ctx): string[][] {
 		m.agent += d.agentCost;
 		m.tokens += d.tokens;
 		m.turns += d.turns;
-		m.days += d.tokens > 0 ? 1 : 0;
+		m.days += isActiveDay(d) ? 1 : 0;
 		m.span++;
 		m.cr += d.cacheRead;
 		m.den += d.cacheDenom;
@@ -93,7 +93,7 @@ export const overview: Tab = {
 			{ label: "Sessions", value: int(s.sessions.length), sub: `${unscoped(ctx, int(s.prompts))} prompts`, delta: vs(ctx, (x) => x.sessions.length, "either") },
 			{ label: "Active days", value: int(s.activeDays), sub: `of ${s.days.length} · streak ${streak.currentStreak}d`, delta: vs(ctx, (x) => x.activeDays, "either") },
 			{ label: "Time active", value: unscoped(ctx, duration(s.activeMs)), sub: "any session open", delta: vsUnscoped(ctx, (x) => x.activeMs, "either") },
-			{ label: "Cache hit", value: pct(cacheHit(s.usage)), sub: `saved ${money(netSaved(s))}`, delta: vs(ctx, (x) => cacheHit(x.usage), "up", true) },
+			{ label: "Cache hit", value: pct(cacheHit(s.usage)), sub: `main sessions · saved ${money(netSaved(s))}`, delta: vs(ctx, (x) => cacheHit(x.usage), "up", true) },
 		], width);
 
 		const heatW = Math.min(HEATMAP_WIDTH, width - 6 - DAY_PANEL);

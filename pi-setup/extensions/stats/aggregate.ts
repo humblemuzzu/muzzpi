@@ -350,6 +350,10 @@ function uniqueNames(roots: string[]): Map<string, string> {
 /** Where a record's spend is grouped as one session: its harness and the session it belongs to. */
 export const sessionKey = (r: { harness: Harness; id: string }) => `${r.harness}\t${r.id}`;
 
+export function isActiveDay(d: DayStat | undefined): boolean {
+	return !!d && (d.turns > 0 || d.tokens > 0);
+}
+
 const active = (u: number[]) => u[U.turns] > 0 || tokensOf(u) > 0;
 
 export function prepare(records: SessionRecord[], git: GitData, now = Date.now()): Dataset {
@@ -795,10 +799,7 @@ export function summarizeWindow(ds: Dataset, { start, end }: Window, filter: Fil
 
 	s.cost = s.usage[U.cost] + s.agentTotal[A.cost];
 	s.tokens = tokensOf(s.usage) + agentTokens(s.agentTotal);
-	s.activeDays = days.filter((d) => {
-		const x = daily.get(d)!;
-		return x.turns > 0 || x.tokens > 0;
-	}).length;
+	s.activeDays = days.filter((d) => isActiveDay(daily.get(d))).length;
 	for (const [h, x] of s.harnesses) if (x.sessions === 0 && x.tokens === 0) s.harnesses.delete(h);
 	s.sessions.sort((a, b) => b.cost - a.cost);
 	s.projects = [...projects.values()]
